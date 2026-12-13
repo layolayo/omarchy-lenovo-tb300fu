@@ -1,0 +1,11 @@
+[Unit]
+Description=MediaTek CONSYS_6761 Wi-Fi and Bluetooth Bring-up
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/start-wifi
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

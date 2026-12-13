@@ -13,8 +13,18 @@
 - [x] Full eMMC backup via `mtkclient` BROM mode (`boot_a`, `boot_b`, `vendor_boot_a`, `dtbo_a`, `vbmeta_a`, `lk_a`, `seccfg`, `nvram`)
 - [x] Bootloader unlocked via `mtkclient da seccfg unlock`
 - [x] **100% Bare-Metal GNU/Linux boot** (zero Android) with live `/dev/fb0`, `/dev/dri/card0`, `/dev/dri/renderD128`, `/dev/input/event0..9`, and USB RNDIS networking (`172.16.42.1`)
-- [ ] 64-bit `aarch64` kernel (`tc422_64_wifi_defconfig` + `systemd`/Wayland/VT configs) compiled & verified on bare metal
-- [ ] Arch Linux ARM (`aarch64`) + Omarchy userland rootfs on eMMC
+- [x] 64-bit `aarch64` kernel (`tc422_64_wifi_defconfig` + `systemd`/Wayland/VT configs) compiled & verified on bare metal
+- [x] Arch Linux ARM (`aarch64`) + Omarchy userland rootfs on eMMC (standalone boot with display, touchscreen, and Sway desktop)
+- [x] `charger_thread` 100% CPU busy-loop fixed (`patches/0001-mtk_charger-fix-notifier-list-cycle.patch`) — all 4 Cortex-A53 cores idle cleanly
+- [x] On-board MediaTek `CONSYS_6761` Wi-Fi (`wlan0` scanning 2.4 GHz & 5 GHz SSIDs) and Bluetooth (`/dev/stpbt` responding to HCI Reset) working and persisting across reboot
+
+## Key Fixes Included
+- **`patches/0001-mtk_charger-fix-notifier-list-cycle.patch`**: Fixes `charger_thread` pinning a CPU core at 100% inside `notifier_chain_register()`. `mtk_charger.c` previously reused a single `struct notifier_block` across up to four charging algorithm SRCU chains and re-registered it on every retry, creating a circular linked list (`nb->next = nb`). Each algorithm slot now uses its own `chg_alg_nb[idx]` entry and verifies `primary_chg` before registration.
+- **`patches/0002-consys-6761-wmt-and-wlan-gen4m.patch` & `tools/mtk-wmt-launcher.c`**:
+  - Loads `soc1_0` ROM patch target addresses directly from firmware header bytes `0x19..0x1b` so RF calibration succeeds (`WMT_ERRCODE_CALIBRATION_FAIL` resolved).
+  - Sets `WMT_IOCTL_SET_STP_MODE` to `0x23` (`STP_BTIF_FULL | WMT_FM_COMM`) so WMT software initialisation completes cleanly.
+  - Guards `wlan_drv_gen4m` module init with `!defined(MODULE)`, adds `plat/mt6761/plat_priv.c` so `kalSetDrvEmiMpuProtection()` configures EMI MPU region 29 for `wifi-reserve-memory`, and syncs `gConEmiPhyBaseFinal` from `gConEmiPhyBase` in `fw_dl.c` so EMI firmware sections download cleanly regardless of module load order.
+  - Persists Wi-Fi and Bluetooth bring-up across reboot via `tools/start-wifi` (invoked on boot by `start-omarchy` and mirrored in `configs/mtk-connectivity.service`).
 
 ## Reproducing the Backup & Unlock
 1. Clone [bkerler/mtkclient](https://github.com/bkerler/mtkclient) into `mtkclient/` and set up its Python venv.

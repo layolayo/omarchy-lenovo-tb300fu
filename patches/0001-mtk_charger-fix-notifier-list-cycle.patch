@@ -1,0 +1,133 @@
+--- a/drivers/power/supply/mtk_charger.h
++++ b/drivers/power/supply/mtk_charger.h
+@@ -320,7 +320,7 @@
+ 	struct battery_thermal_protection_data thermal;
+ 
+ 	struct chg_alg_device *alg[MAX_ALG_NO];
+-	struct notifier_block chg_alg_nb;
++	struct notifier_block chg_alg_nb[MAX_ALG_NO];
+ 	bool enable_hv_charging;
+ 
+ 	/* water detection */
+--- a/drivers/power/supply/mtk_charger.c
++++ b/drivers/power/supply/mtk_charger.c
+@@ -472,7 +472,7 @@
+ 	}
+ 
+ 	get_monotonic_boottime(&time_now);
+-	time.tv_sec = info->polling_interval;
++	time.tv_sec = (info->polling_interval >= 5) ? info->polling_interval : 10;
+ 	time.tv_nsec = info->usb_ntc_polling_interval;
+ 	info->endtime = timespec_add(time_now, time);
+ 	ktime = ktime_set(info->endtime.tv_sec, info->endtime.tv_nsec);
+@@ -1365,56 +1365,11 @@
+ 
+ static bool charger_init_algo(struct mtk_charger *info)
+ {
++	static const char * const alg_names[] = { "pe4", "pd", "pe2", "pe" };
+ 	struct chg_alg_device *alg;
+-	int idx = 0;
+-
+-	alg = get_chg_alg_by_name("pe4");
+-	info->alg[idx] = alg;
+-	if (alg == NULL)
+-		chr_err("get pe4 fail\n");
+-	else {
+-		chr_err("get pe4 success\n");
+-		alg->config = info->config;
+-		chg_alg_init_algo(alg);
+-		register_chg_alg_notifier(alg, &info->chg_alg_nb);
+-	}
+-	idx++;
+-
+-	alg = get_chg_alg_by_name("pd");
+-	info->alg[idx] = alg;
+-	if (alg == NULL)
+-		chr_err("get pd fail\n");
+-	else {
+-		chr_err("get pd success\n");
+-		alg->config = info->config;
+-		chg_alg_init_algo(alg);
+-		register_chg_alg_notifier(alg, &info->chg_alg_nb);
+-	}
+-	idx++;
+-
+-	alg = get_chg_alg_by_name("pe2");
+-	info->alg[idx] = alg;
+-	if (alg == NULL)
+-		chr_err("get pe2 fail\n");
+-	else {
+-		chr_err("get pe2 success\n");
+-		alg->config = info->config;
+-		chg_alg_init_algo(alg);
+-		register_chg_alg_notifier(alg, &info->chg_alg_nb);
+-	}
+-	idx++;
+-
+-	alg = get_chg_alg_by_name("pe");
+-	info->alg[idx] = alg;
+-	if (alg == NULL)
+-		chr_err("get pe fail\n");
+-	else {
+-		chr_err("get pe success\n");
+-		alg->config = info->config;
+-		chg_alg_init_algo(alg);
+-		register_chg_alg_notifier(alg, &info->chg_alg_nb);
+-	}
++	int idx;
+ 
++	/* Verify charger devices exist before registering algorithm notifiers */
+ 	info->chg1_dev = get_charger_by_name("primary_chg");
+ 	if (info->chg1_dev)
+ 		chr_err("Found primary charger\n");
+@@ -1434,6 +1389,22 @@
+ 		}
+ 	}
+ 
++	/* Use a distinct notifier_block per algorithm to avoid circular chains */
++	for (idx = 0; idx < ARRAY_SIZE(alg_names); idx++) {
++		if (info->alg[idx] != NULL)
++			continue;
++		alg = get_chg_alg_by_name(alg_names[idx]);
++		info->alg[idx] = alg;
++		if (alg == NULL)
++			chr_err("get %s fail\n", alg_names[idx]);
++		else {
++			chr_err("get %s success\n", alg_names[idx]);
++			alg->config = info->config;
++			chg_alg_init_algo(alg);
++			register_chg_alg_notifier(alg, &info->chg_alg_nb[idx]);
++		}
++	}
++
+ 	chr_err("register chg1 notifier %d %d\n",
+ 		info->chg1_dev != NULL, info->algo.do_event != NULL);
+ 	if (info->chg1_dev != NULL && info->algo.do_event != NULL) {
+@@ -1627,8 +1598,8 @@
+ 			if (charger_init_algo(info) == true)
+ 				is_module_init_done = true;
+ 			else {
+-				chr_err("charger_init fail\n");
+ 				msleep(5000);
++				break;
+ 			}
+ 		}
+ 
+@@ -1679,6 +1650,7 @@
+ 		chr_debug("%s end , %d\n",
+ 			__func__, info->charger_thread_timeout);
+ 		mutex_unlock(&info->charger_lock);
++		msleep(2000);
+ 	}
+ 
+ 	return 0;
+@@ -2214,7 +2186,8 @@
+ 						 &info->pd_nb);
+ 	}
+ 
+-	info->chg_alg_nb.notifier_call = chg_alg_event;
++	for (i = 0; i < MAX_ALG_NO; i++)
++		info->chg_alg_nb[i].notifier_call = chg_alg_event;
+ 
+ 	kthread_run(charger_routine_thread, info, "charger_thread");
+ 

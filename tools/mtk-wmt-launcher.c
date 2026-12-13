@@ -33,13 +33,40 @@ struct wmt_rom_patch_info {
     char patchName[256];
 };
 
+static void load_patch_addr(const char *name, uint8_t addr[4]) {
+    char path[320];
+    snprintf(path, sizeof(path), "/vendor/firmware/%s", name);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        snprintf(path, sizeof(path), "/lib/firmware/%s", name);
+        f = fopen(path, "rb");
+    }
+    addr[0] = addr[1] = addr[2] = addr[3] = 0;
+    if (f) {
+        uint8_t hdr[32];
+        if (fread(hdr, 1, sizeof(hdr), f) == sizeof(hdr)) {
+            /* MediaTek soc1_0 header: bytes 0x19..0x1b hold addr[1..3], addr[0]=0x00 */
+            addr[0] = 0x00;
+            addr[1] = hdr[0x19];
+            addr[2] = hdr[0x1a];
+            addr[3] = hdr[0x1b];
+        }
+        fclose(f);
+    }
+}
+
 static void reg_rom_patch(int wfd, uint32_t type, const char *name, FILE *log) {
     struct wmt_rom_patch_info info;
     memset(&info, 0, sizeof(info));
     info.type = type;
+    load_patch_addr(name, info.addRess);
     strncpy(info.patchName, name, sizeof(info.patchName) - 1);
     int r = ioctl(wfd, WMT_IOCTL_SET_ROM_PATCH_INFO, &info);
-    if (log) { fprintf(log, "rom_patch type=%u name=%s ret=%d\n", type, name, r); fflush(log); }
+    if (log) {
+        fprintf(log, "rom_patch type=%u name=%s addr=%02x%02x%02x%02x ret=%d\n",
+                type, name, info.addRess[3], info.addRess[2], info.addRess[1], info.addRess[0], r);
+        fflush(log);
+    }
 }
 
 static void set_srh_patch(int wfd, FILE *log) {
@@ -49,9 +76,14 @@ static void set_srh_patch(int wfd, FILE *log) {
     struct wmt_patch_info pinfo;
     memset(&pinfo, 0, sizeof(pinfo));
     pinfo.dowloadSeq = 1;
+    load_patch_addr(patch, pinfo.addRess);
     strncpy(pinfo.patchName, patch, sizeof(pinfo.patchName) - 1);
     int r_inf = ioctl(wfd, WMT_IOCTL_SET_PATCH_INFO, &pinfo);
-    if (log) { fprintf(log, "srh_patch set_num=%d set_info=%d\n", r_num, r_inf); fflush(log); }
+    if (log) {
+        fprintf(log, "srh_patch addr=%02x%02x%02x%02x set_num=%d set_info=%d\n",
+                pinfo.addRess[3], pinfo.addRess[2], pinfo.addRess[1], pinfo.addRess[0], r_num, r_inf);
+        fflush(log);
+    }
 }
 
 int main(void) {
@@ -76,7 +108,7 @@ int main(void) {
 
     int chip = ioctl(wfd, WMT_IOCTL_WMT_QUERY_CHIPID, 0);
     if (chip > 0) ioctl(wfd, WMT_IOCTL_WMT_TELL_CHIPID, chip);
-    ioctl(wfd, WMT_IOCTL_SET_STP_MODE, 0x13);
+    ioctl(wfd, WMT_IOCTL_SET_STP_MODE, 0x23); /* STP_BTIF_FULL (3) | WMT_FM_COMM (2 << 4) */
 
     char cfg[256] = "WMT_SOC.cfg";
     ioctl(wfd, WMT_IOCTL_WMT_CFG_NAME, cfg);

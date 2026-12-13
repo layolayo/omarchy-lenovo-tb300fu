@@ -1,0 +1,26 @@
+#!/bin/sh
+set -e
+MODDIR=/lib/modules/4.19.191/extra
+
+insmod "$MODDIR/wmt_drv.ko" 2>/dev/null || true
+insmod "$MODDIR/wmt_chrdev_wifi.ko" 2>/dev/null || true
+insmod "$MODDIR/bt_drv.ko" 2>/dev/null || true
+
+sleep 1
+if ! pgrep -x mtk-wmt-launcher >/dev/null 2>&1; then
+    /usr/local/bin/daemonize /usr/local/bin/mtk-wmt-launcher
+fi
+
+# Wait for mtk-wmt-launcher to probe CONSYS EMI before loading wlan_drv_gen4m
+sleep 2
+insmod "$MODDIR/wlan_drv_gen4m.ko" 2>/dev/null || true
+sleep 1
+
+echo 1 > /dev/wmtWifi
+for i in 1 2 3 4 5; do
+    if ip link show wlan0 >/dev/null 2>&1; then
+        ip link set wlan0 up || true
+        break
+    fi
+    sleep 1
+done
