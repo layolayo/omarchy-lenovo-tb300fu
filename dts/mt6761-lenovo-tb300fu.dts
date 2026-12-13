@@ -448,9 +448,9 @@
 		reg = <0 0x1100c000 0 0x1000>,
 		      <0 0x11000880 0 0x80>,
 		      <0 0x11000900 0 0x80>;
-		interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>,
-			     <GIC_SPI 132 IRQ_TYPE_LEVEL_LOW>,
-			     <GIC_SPI 133 IRQ_TYPE_LEVEL_LOW>;
+		interrupts = <GIC_SPI 56 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 76 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 77 IRQ_TYPE_LEVEL_LOW>;
 		clocks = <&infracfg CLK_IFR_BTIF>,
 			 <&infracfg CLK_IFR_AP_DMA>;
 		clock-names = "btifc", "apdmac";
@@ -471,9 +471,9 @@
 		      <0 0 0 0>,
 		      <0 0x1020e000 0 0x1000>,
 		      <0 0x1020e000 0 0x1000>;
-		interrupts = <GIC_SPI 267 IRQ_TYPE_LEVEL_LOW>,
-			     <GIC_SPI 269 IRQ_TYPE_LEVEL_LOW>,
-			     <GIC_SPI 270 IRQ_TYPE_EDGE_RISING>;
+		interrupts = <GIC_SPI 211 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 213 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 214 IRQ_TYPE_EDGE_RISING>;
 		power-domains = <&spm MT6765_POWER_DOMAIN_CONN>;
 		memory-region = <&consys_mem>;
 		pinctrl-names = "default", "gps_lna_state_init",
@@ -492,7 +492,7 @@
 	wifi: wifi@18000000 {
 		compatible = "mediatek,wifi";
 		reg = <0 0x18000000 0 0x100000>;
-		interrupts = <GIC_SPI 268 IRQ_TYPE_LEVEL_LOW>;
+		interrupts = <GIC_SPI 212 IRQ_TYPE_LEVEL_LOW>;
 		memory-region = <&wifi_mem>;
 	};
 };
@@ -787,11 +787,11 @@
 };
 
 &dsi_phy {
-	status = "disabled";
+	status = "okay";
 };
 
 &dsi {
-	status = "disabled";
+	status = "okay";
 
 	port {
 		dsi_out: endpoint {
@@ -800,7 +800,7 @@
 	};
 
 	dsi_panel: panel@0 {
-		compatible = "lenovo,tb-x606f-hx83102p", "himax,hx83102";
+		compatible = "lenovo,tb300fu-ft8201m";
 		reg = <0>;
 		enable-gpios = <&pio 45 GPIO_ACTIVE_HIGH>;
 		pp1800-supply = <&reg_lcm_1v8>;
@@ -1132,7 +1132,13 @@
 &mmc1     { interrupts = <GIC_SPI 24 IRQ_TYPE_LEVEL_LOW>; };
 
 /* Stage-1: disable MT6765 scpsys power-controller (MT6761 CAM domain timed out & rolled back DISP/DPY) */
-&spm { status = "disabled"; };
+&spm {
+	status = "okay";
+	power-domain@3 {
+		/delete-node/ power-domain@5;
+		/delete-node/ power-domain@6;
+	};
+};
 
 /* Stage-1: disable MT6765 thermal-sensor (different EFUSE/bank layout & SPI on MT6761) */
 &thermal { status = "disabled"; };
