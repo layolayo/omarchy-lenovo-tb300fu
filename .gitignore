@@ -1,0 +1,11 @@
+# Large vendor tarballs, build outputs, and private device backups (never commit!)
+*.tar.gz
+*.img
+*.cpio.gz
+backup/
+unpacked/
+kernel-4.19/
+build-arm64/
+mtkclient/
+initramfs/bin/busybox
+initramfs-arm64/bin/busybox

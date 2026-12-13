@@ -1,0 +1,79 @@
+#!/bin/busybox sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+# Create busybox applets
+/bin/busybox --install -s /bin
+
+# Mount core virtual filesystems (Android 4.19 kernel uses tmpfs + mdev for /dev)
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs -o mode=0755,size=16M tmpfs /dev
+mkdir -p /dev/pts /dev/shm /sys/kernel/config
+mount -t devpts devpts /dev/pts
+mount -t configfs none /sys/kernel/config 2>/dev/null || true
+
+# Populate /dev device nodes
+mdev -s
+
+# Bring up loopback
+ip link set lo up 2>/dev/null || ifconfig lo 127.0.0.1 up
+
+# Paint a bright Omarchy Tokyo Night cyan/indigo stripe on framebuffer (if present) so we see bare-metal Linux visually!
+FB=""
+[ -c /dev/fb0 ] && FB=/dev/fb0
+[ -z "$FB" ] && [ -c /dev/graphics/fb0 ] && FB=/dev/graphics/fb0
+if [ -n "$FB" ]; then
+  # Fill framebuffer with glowing Tokyo Night blue-cyan pattern (BGRA/RGBA 0x7aa2f7ff)
+  python3_missing=1
+  dd if=/dev/zero bs=4096 count=1024 2>/dev/null | tr '\000' '\172' > "$FB" 2>/dev/null || true
+fi
+
+# Configure USB Gadget Networking (RNDIS) via configfs -> 172.16.42.1
+G=/sys/kernel/config/usb_gadget/g1
+mkdir -p "$G"
+echo 0x18d1 > "$G/idVendor"
+echo 0xd001 > "$G/idProduct"
+echo 0x0200 > "$G/bcdUSB"
+mkdir -p "$G/strings/0x409"
+echo "TB300FU-LINUX" > "$G/strings/0x409/serialnumber"
+echo "Omarchy" > "$G/strings/0x409/manufacturer"
+echo "Lenovo Tab M8 Bare-Metal Linux" > "$G/strings/0x409/product"
+
+mkdir -p "$G/configs/c.1/strings/0x409"
+echo "RNDIS" > "$G/configs/c.1/strings/0x409/configuration"
+echo 250 > "$G/configs/c.1/MaxPower"
+
+# Try RNDIS first, fallback to ECM
+if mkdir -p "$G/functions/rndis.usb0" 2>/dev/null; then
+  ln -s "$G/functions/rndis.usb0" "$G/configs/c.1/" 2>/dev/null || true
+elif mkdir -p "$G/functions/ecm.usb0" 2>/dev/null; then
+  ln -s "$G/functions/ecm.usb0" "$G/configs/c.1/" 2>/dev/null || true
+fi
+
+# Bind to the MediaTek USB UDC controller
+UDC=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+if [ -n "$UDC" ]; then
+  echo "$UDC" > "$G/UDC" 2>/dev/null || true
+fi
+
+sleep 1
+for IF in usb0 rndis0; do
+  if [ -d "/sys/class/net/$IF" ]; then
+    ip link set "$IF" up 2>/dev/null || ifconfig "$IF" up
+    ip addr add 172.16.42.1/24 dev "$IF" 2>/dev/null || ifconfig "$IF" 172.16.42.1 netmask 255.255.255.0 up
+  fi
+done
+
+# Start bare-metal root telnet shell on 172.16.42.1:23 (and udhcpd if available)
+telnetd -b 0.0.0.0 -p 23 -l /bin/sh &
+
+# Keep PID 1 alive forever and periodically refresh USB IP if re-plugged
+while true; do
+  for IF in usb0 rndis0; do
+    if [ -d "/sys/class/net/$IF" ]; then
+      ip link set "$IF" up 2>/dev/null || true
+      ip addr show "$IF" 2>/dev/null | grep -q 172.16.42.1 || ip addr add 172.16.42.1/24 dev "$IF" 2>/dev/null || true
+    fi
+  done
+  sleep 3
+done
