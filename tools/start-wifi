@@ -1,26 +1,56 @@
 #!/bin/sh
+# Bring up MediaTek CONSYS_6761 Wi-Fi (wlan0) and BlueZ Bluetooth (hci0)
 set -e
-MODDIR=/lib/modules/4.19.191/extra
+
+MODDIR="/lib/modules/4.19.191/extra"
 
 insmod "$MODDIR/wmt_drv.ko" 2>/dev/null || true
 insmod "$MODDIR/wmt_chrdev_wifi.ko" 2>/dev/null || true
 insmod "$MODDIR/bt_drv.ko" 2>/dev/null || true
+insmod "$MODDIR/hci_vhci.ko" 2>/dev/null || true
+insmod "$MODDIR/rfcomm.ko" 2>/dev/null || true
+insmod "$MODDIR/bnep.ko" 2>/dev/null || true
+insmod "$MODDIR/hidp.ko" 2>/dev/null || true
 
-sleep 1
 if ! pgrep -x mtk-wmt-launcher >/dev/null 2>&1; then
     /usr/local/bin/daemonize /usr/local/bin/mtk-wmt-launcher
 fi
 
-# Wait for mtk-wmt-launcher to probe CONSYS EMI before loading wlan_drv_gen4m
+# Wait for mtk-wmt-launcher to trigger CONSYS platform probe before loading wlan_drv_gen4m
 sleep 2
 insmod "$MODDIR/wlan_drv_gen4m.ko" 2>/dev/null || true
-sleep 1
 
-echo 1 > /dev/wmtWifi
-for i in 1 2 3 4 5; do
-    if ip link show wlan0 >/dev/null 2>&1; then
-        ip link set wlan0 up || true
-        break
+# Enable Wi-Fi via /dev/wmtWifi if wlan0 is not yet present
+if ! ip link show wlan0 >/dev/null 2>&1; then
+    echo 1 > /dev/wmtWifi 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        ip link show wlan0 >/dev/null 2>&1 && break
+        sleep 0.5
+    done
+fi
+
+if ip link show wlan0 >/dev/null 2>&1; then
+    ip link set wlan0 up 2>/dev/null || true
+    WPA_CONF="/etc/wpa_supplicant/wpa_supplicant-wlan0.conf"
+    if [ -f "$WPA_CONF" ]; then
+        pkill -f "wpa_supplicant.*wlan0" 2>/dev/null || true
+        wpa_supplicant -B -i wlan0 -c "$WPA_CONF" 2>/dev/null || true
+        dhcpcd -b wlan0 2>/dev/null || true
     fi
-    sleep 1
-done
+fi
+
+# Bring up BlueZ hci0 over /dev/stpbt <-> /dev/vhci
+if [ -c /dev/stpbt ] && [ -c /dev/vhci ]; then
+    if ! pgrep -x stpbt-vhci >/dev/null 2>&1; then
+        /usr/local/bin/daemonize /usr/local/bin/stpbt-vhci
+    fi
+    mkdir -p /run/dbus
+    if ! pgrep -x dbus-daemon >/dev/null 2>&1; then
+        dbus-daemon --system --fork 2>/dev/null || true
+    fi
+    if ! pgrep -x bluetoothd >/dev/null 2>&1; then
+        /usr/local/bin/daemonize /usr/lib/bluetooth/bluetoothd
+    fi
+    sleep 1.5
+    bluetoothctl power on >/dev/null 2>&1 || true
+fi
