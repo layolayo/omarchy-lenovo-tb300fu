@@ -1,6 +1,8 @@
 #!/bin/sh
-# Bring up MediaTek CONSYS_6761 Wi-Fi (wlan0) and BlueZ Bluetooth (hci0)
+# Bring up MediaTek CONSYS_6761 Wi-Fi (wlan0), BlueZ Bluetooth (hci0), Tailscale, and wayvnc
 set -e
+
+[ -f /etc/hostname ] && hostname "$(cat /etc/hostname)" 2>/dev/null || true
 
 MODDIR="/lib/modules/4.19.191/extra"
 
@@ -53,4 +55,23 @@ if [ -c /dev/stpbt ] && [ -c /dev/vhci ]; then
     fi
     sleep 1.5
     bluetoothctl power on >/dev/null 2>&1 || true
+fi
+
+# Start Tailscale daemon if installed
+if [ -x /usr/bin/tailscaled ]; then
+    mkdir -p /var/lib/tailscale /var/run/tailscale
+    if ! pgrep -x tailscaled >/dev/null 2>&1; then
+        /usr/local/bin/daemonize /usr/bin/tailscaled \
+            --state=/var/lib/tailscale/tailscaled.state \
+            --socket=/var/run/tailscale/tailscaled.sock
+    fi
+fi
+
+# Start wayvnc remote screen cast if installed
+if [ -x /usr/bin/wayvnc ] && ! pgrep -x wayvnc >/dev/null 2>&1; then
+    WD=$(ls /run/user/0/wayland-* 2>/dev/null | head -n1 | xargs -r basename)
+    if [ -n "$WD" ]; then
+        XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY="$WD" \
+            /usr/local/bin/daemonize /usr/bin/wayvnc --render-cursor 0.0.0.0 5900
+    fi
 fi
