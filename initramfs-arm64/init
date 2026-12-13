@@ -1,0 +1,110 @@
+#!/bin/busybox sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+# Create busybox applets
+/bin/busybox --install -s /bin
+
+# Mount core virtual filesystems (use devtmpfs so all kernel devices appear automatically)
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || {
+  mount -t tmpfs -o mode=0755,size=16M tmpfs /dev
+  mdev -s
+}
+mkdir -p /dev/pts /dev/shm /sys/kernel/config /newroot
+mount -t devpts devpts /dev/pts
+mount -t configfs none /sys/kernel/config 2>/dev/null || true
+
+# Bring up loopback
+ip link set lo up 2>/dev/null || ifconfig lo 127.0.0.1 up
+
+# Configure USB Gadget Networking (RNDIS) via configfs -> 172.16.42.1
+G=/sys/kernel/config/usb_gadget/g1
+mkdir -p "$G"
+echo 0x18d1 > "$G/idVendor"
+echo 0xd001 > "$G/idProduct"
+echo 0x0200 > "$G/bcdUSB"
+mkdir -p "$G/strings/0x409"
+echo "TB300FU-OMARCHY" > "$G/strings/0x409/serialnumber"
+echo "Omarchy" > "$G/strings/0x409/manufacturer"
+echo "Lenovo Tab M8 Arch Linux ARM" > "$G/strings/0x409/product"
+
+mkdir -p "$G/configs/c.1/strings/0x409"
+echo "RNDIS" > "$G/configs/c.1/strings/0x409/configuration"
+echo 250 > "$G/configs/c.1/MaxPower"
+
+if mkdir -p "$G/functions/rndis.usb0" 2>/dev/null; then
+  ln -s "$G/functions/rndis.usb0" "$G/configs/c.1/" 2>/dev/null || true
+elif mkdir -p "$G/functions/ecm.usb0" 2>/dev/null; then
+  ln -s "$G/functions/ecm.usb0" "$G/configs/c.1/" 2>/dev/null || true
+fi
+
+UDC=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+if [ -n "$UDC" ]; then
+  echo "$UDC" > "$G/UDC" 2>/dev/null || true
+fi
+
+# Give USB and eMMC a moment to settle
+for i in 1 2 3 4 5; do
+  [ -b /dev/mmcblk0p47 ] && break
+  sleep 1
+done
+
+for IF in usb0 rndis0; do
+  if [ -d "/sys/class/net/$IF" ]; then
+    ip link set "$IF" up 2>/dev/null || ifconfig "$IF" up
+    ip addr add 172.16.42.1/24 dev "$IF" 2>/dev/null || ifconfig "$IF" 172.16.42.1 netmask 255.255.255.0 up
+  fi
+done
+
+# Mount Arch Linux ARM rootfs on userdata (/dev/mmcblk0p47) and switch_root via omarchy-boot wrapper
+if [ -b /dev/mmcblk0p47 ] && mount -t ext4 -o rw,noatime /dev/mmcblk0p47 /newroot; then
+  if [ -x /newroot/sbin/init ] || [ -L /newroot/sbin/init ]; then
+    mkdir -p /newroot/usr/local/bin
+    cp /bin/busybox /newroot/usr/local/bin/busybox-rescue
+    chmod +x /newroot/usr/local/bin/busybox-rescue
+    cat > /newroot/sbin/omarchy-boot << 'BOOTEOF'
+#!/bin/sh
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+mount -t proc proc /proc 2>/dev/null || true
+mount -t sysfs sysfs /sys 2>/dev/null || true
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+mkdir -p /dev/pts /dev/shm /run /run/sshd /tmp
+mount -t devpts devpts /dev/pts 2>/dev/null || true
+mount -t tmpfs tmpfs /run 2>/dev/null || true
+mount -t tmpfs tmpfs /tmp 2>/dev/null || true
+mkdir -p /run/sshd
+# Unbreakable live root shell on port 23 for bring-up diagnostics
+/usr/local/bin/busybox-rescue nc -lk -p 23 -e /bin/bash &
+# Guarantee instant root SSH access even if systemd-logind isn't ready on kernel 4.19
+cat > /etc/ssh/sshd_config.d/99-omarchy.conf << 'SSHEOF'
+PermitRootLogin yes
+PasswordAuthentication yes
+UsePAM no
+KexAlgorithms curve25519-sha256
+SSHEOF
+/usr/bin/sshd -o UsePAM=no -o KexAlgorithms=curve25519-sha256 -E /var/log/early-sshd.log &
+# Auto-launch bare-metal Omarchy desktop standalone (no USB cable needed!)
+[ -x /usr/local/bin/start-omarchy ] && (sleep 2; /usr/local/bin/start-omarchy) &
+# Hand off PID 1 to systemd
+exec /sbin/init "$@"
+BOOTEOF
+    chmod +x /newroot/sbin/omarchy-boot
+    mount --move /dev /newroot/dev 2>/dev/null || true
+    mount --move /proc /newroot/proc 2>/dev/null || true
+    mount --move /sys /newroot/sys 2>/dev/null || true
+    exec switch_root /newroot /sbin/omarchy-boot
+  fi
+fi
+
+# Fallback rescue shell on 172.16.42.1:23 if rootfs mount failed
+nc -lk -p 23 -e /bin/sh &
+while true; do
+  for IF in usb0 rndis0; do
+    if [ -d "/sys/class/net/$IF" ]; then
+      ip link set "$IF" up 2>/dev/null || true
+      ip addr show "$IF" 2>/dev/null | grep -q 172.16.42.1 || ip addr add 172.16.42.1/24 dev "$IF" 2>/dev/null || true
+    fi
+  done
+  sleep 3
+done

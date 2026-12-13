@@ -9,3 +9,4 @@ build-arm64/
 mtkclient/
 initramfs/bin/busybox
 initramfs-arm64/bin/busybox
+Image*.gz
