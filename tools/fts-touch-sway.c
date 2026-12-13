@@ -110,17 +110,15 @@ int main(int argc, char **argv) {
                 if (start_y > 700 && dy < -90) {
                     sway_cmd(sock, "kill");
                 } else if (start_y < 90 && dy > 90) {
-                    sway_cmd(sock, "exec /usr/local/bin/omarchy-touch-menu");
+                    sway_cmd(sock, "exec qs ipc -p /usr/share/omarchy/shell/shell.qml call shell toggle omarchy.menu '{}'");
                 } else if (start_x < 90 && dx > 90) {
                     sway_cmd(sock, "workspace prev");
                 } else if (start_x > 1190 && dx < -90) {
                     sway_cmd(sock, "workspace next");
-                } else if (start_y < 55 && start_x < 75 && abs(dx) < 35 && abs(dy) < 35) {
-                    sway_cmd(sock, "exec /usr/local/bin/omarchy-touch-menu");
                 } else if (start_y < 55 && abs(dx) < 35 && abs(dy) < 35) {
                     long long t = now_ms();
-                    if (t - last_topbar_tap < 500 && start_x > 120 && start_x < 1120) {
-                        sway_cmd(sock, "exec /usr/local/bin/omarchy-toggle-bar");
+                    if (t - last_topbar_tap < 500 && start_x > 140 && start_x < 1100) {
+                        sway_cmd(sock, "exec qs ipc -p /usr/share/omarchy/shell/shell.qml call shell toggleBarTransparency");
                         last_topbar_tap = 0;
                     } else {
                         last_topbar_tap = t;

@@ -33,11 +33,30 @@ fi
 
 if ip link show wlan0 >/dev/null 2>&1; then
     ip link set wlan0 up 2>/dev/null || true
-    WPA_CONF="/etc/wpa_supplicant/wpa_supplicant-wlan0.conf"
-    if [ -f "$WPA_CONF" ]; then
-        pkill -f "wpa_supplicant.*wlan0" 2>/dev/null || true
-        wpa_supplicant -B -i wlan0 -c "$WPA_CONF" 2>/dev/null || true
-        dhcpcd -b wlan0 2>/dev/null || true
+    mkdir -p /run/dbus /run/NetworkManager /run/udev/data
+    IFIDX=$(cat /sys/class/net/wlan0/ifindex 2>/dev/null || true)
+    if [ -n "$IFIDX" ]; then
+        printf "I:1000000\nE:NM_UNMANAGED=0\n" > "/run/udev/data/n$IFIDX"
+    fi
+    if ! pgrep -x dbus-daemon >/dev/null 2>&1; then
+        dbus-daemon --system --fork 2>/dev/null || true
+    fi
+    if [ -x /usr/bin/NetworkManager ] && [ -f /usr/local/lib/libsystemd419-statx-fix.so ]; then
+        if ! pgrep -f "wpa_supplicant -u" >/dev/null 2>&1; then
+            /usr/local/bin/daemonize /usr/bin/wpa_supplicant -u -s -O /run/wpa_supplicant
+        fi
+        sleep 1
+        if ! pgrep -x NetworkManager >/dev/null 2>&1; then
+            LD_PRELOAD=/usr/local/lib/libsystemd419-statx-fix.so \
+                /usr/local/bin/daemonize /usr/bin/NetworkManager --no-daemon
+        fi
+    else
+        WPA_CONF="/etc/wpa_supplicant/wpa_supplicant-wlan0.conf"
+        if [ -f "$WPA_CONF" ]; then
+            pkill -f "wpa_supplicant.*wlan0" 2>/dev/null || true
+            wpa_supplicant -B -i wlan0 -c "$WPA_CONF" 2>/dev/null || true
+            dhcpcd -b wlan0 2>/dev/null || true
+        fi
     fi
 fi
 
