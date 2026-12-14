@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""
+TB300FU CPU Power Profile controller.
+
+Maps profiles to both Linux cpufreq scaling_governor (all online CPUs) and
+power-profiles-daemon (powerprofilesctl):
+  - power-saver  -> governor: powersave
+  - balanced     -> governor: schedutil
+  - performance  -> governor: performance
+"""
+
+import glob
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+PROFILE_TO_GOV = {
+    "power-saver": "powersave",
+    "balanced": "schedutil",
+    "performance": "performance",
+}
+GOV_TO_PROFILE = {v: k for k, v in PROFILE_TO_GOV.items()}
+
+
+def get_governor() -> str:
+    p = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+    try:
+        return p.read_text().strip()
+    except OSError:
+        return "schedutil"
+
+
+def get_freqs_mhz() -> list[int]:
+    freqs = []
+    for path in sorted(glob.glob("/sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq")):
+        try:
+            freqs.append(int(Path(path).read_text().strip()) // 1000)
+        except Exception:
+            pass
+    return freqs
+
+
+def set_profile(profile: str) -> int:
+    if profile not in PROFILE_TO_GOV:
+        print(f"Unknown profile: {profile}", file=sys.stderr)
+        return 1
+    gov = PROFILE_TO_GOV[profile]
+    for path in sorted(glob.glob("/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor")):
+        try:
+            Path(path).write_text(f"{gov}\n")
+        except OSError as e:
+            print(f"Failed to write {path}: {e}", file=sys.stderr)
+            return 1
+    ppd_profile = "balanced" if profile == "performance" else profile
+    subprocess.run(
+        ["powerprofilesctl", "set", ppd_profile],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return 0
+
+
+def main() -> int:
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "get"
+    if cmd == "get":
+        print(GOV_TO_PROFILE.get(get_governor(), "balanced"))
+        return 0
+    if cmd == "status":
+        gov = get_governor()
+        print(json.dumps({
+            "profile": GOV_TO_PROFILE.get(gov, "balanced"),
+            "governor": gov,
+            "freqs_mhz": get_freqs_mhz(),
+        }))
+        return 0
+    if cmd == "set" and len(sys.argv) > 2:
+        return set_profile(sys.argv[2])
+    print("Usage: tb300fu-power-profile <get|status|set <power-saver|balanced|performance>>", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

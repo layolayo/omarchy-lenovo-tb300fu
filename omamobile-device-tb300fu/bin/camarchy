@@ -1,0 +1,717 @@
+#!/usr/bin/env python3
+"""
+Camarchy — Touch-friendly GTK4 + Libadwaita + GStreamer Camera & Hardware Control App
+for Lenovo Tab M8 4th Gen (TB300FU) and MIPI CSI-2 libcamera devices.
+
+Features:
+  - Live PipeWire/libcamera viewfinder (Front 2 MP gc02m1 & Rear 5 MP sc501cs)
+  - Instant Front <-> Rear camera switching
+  - Live Digital Zoom (1.0x - 4.0x via GStreamer videocrop)
+  - Live Hardware Autofocus VCM control (0 - 1023 on dw9714 /dev/v4l-subdev*)
+  - Tap-to-Focus & Contrast Autofocus sweep on rear camera (dw9714 VCM)
+  - Live Hardware Exposure & Gain sliders on sensor subdevices (/dev/v4l-subdev*)
+  - High-resolution PNG photo capture into ~/Pictures/Camera/
+  - Live WebM (VP8 + Opus) video recording into ~/Videos/Camera/
+  - Save / Reset per-camera defaults (~/.config/camarchy/defaults.json)
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+os.environ.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
+os.environ.setdefault("GALLIUM_DRIVER", "llvmpipe")
+
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+gi.require_version("Gst", "1.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gst, Gtk
+
+Gst.init(None)
+
+CONFIG_PATH = Path.home() / ".config" / "camarchy" / "defaults.json"
+PHOTO_DIR = Path.home() / "Pictures" / "Camera"
+VIDEO_DIR = Path.home() / "Videos" / "Camera"
+
+
+def discover_subdevs():
+    """Map sensor/lens names (gc02m1, sc501cs, dw9714) -> /dev/v4l-subdevN."""
+    found = {}
+    try:
+        out = subprocess.check_output(["media-ctl", "-d", "/dev/media0", "-p"], text=True, timeout=3)
+    except Exception:
+        return found
+    cur_name = None
+    for line in out.splitlines():
+        m = re.match(r"^- entity \d+:\s+([^\(]+)", line)
+        if m:
+            cur_name = m.group(1).strip()
+            continue
+        m2 = re.search(r"device node name\s+(/dev/v4l-subdev\d+)", line)
+        if m2 and cur_name:
+            dev = m2.group(1)
+            low = cur_name.lower()
+            if "gc02m1" in low:
+                found["front"] = dev
+            elif "sc501cs" in low:
+                found["rear"] = dev
+            elif "dw9714" in low or "lens" in low:
+                found["lens"] = dev
+    return found
+
+
+def discover_pipewire_cameras():
+    """Return dict {'front': serial, 'rear': serial} from PipeWire Video/Source nodes."""
+    cams = {}
+    try:
+        out = subprocess.check_output(["pw-dump"], text=True, timeout=3)
+        objs = json.loads(out)
+    except Exception:
+        return cams
+    for obj in objs:
+        info = obj.get("info") or {}
+        props = info.get("props") or {}
+        if props.get("media.class") != "Video/Source":
+            continue
+        serial = str(props.get("object.serial", ""))
+        if not serial:
+            continue
+        desc = f"{props.get('device.product.name', '')} {props.get('node.name', '')}".lower()
+        if "gc02m1" in desc or "camera_37" in desc:
+            cams["front"] = serial
+        elif "sc501cs" in desc or "camera_36" in desc:
+            cams["rear"] = serial
+    return cams
+
+
+def v4l2_set(dev: str, ctrl: str, val: int, sync: bool = False):
+    if not dev:
+        return
+    cmd = ["v4l2-ctl", "-d", dev, f"--set-ctrl={ctrl}={int(val)}"]
+    if sync:
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1)
+    else:
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def v4l2_get_range(dev: str, ctrl: str, fallback):
+    if not dev:
+        return fallback
+    try:
+        out = subprocess.check_output(["v4l2-ctl", "-d", dev, "-l"], text=True, timeout=2)
+        for line in out.splitlines():
+            if ctrl in line:
+                mn = int(re.search(r"min=(-?\d+)", line).group(1))
+                mx = int(re.search(r"max=(-?\d+)", line).group(1))
+                df = int(re.search(r"default=(-?\d+)", line).group(1))
+                vl = int(re.search(r"value=(-?\d+)", line).group(1))
+                return (mn, mx, df, vl)
+    except Exception:
+        pass
+    return fallback
+
+
+def compute_sharpness_from_bgra(buf: bytes, w: int, h: int, roi_cx: float = 0.5, roi_cy: float = 0.5) -> float:
+    """Compute fast edge-gradient sharpness score on a 25% ROI around (roi_cx, roi_cy)."""
+    if not buf or w < 16 or h < 16:
+        return 0.0
+    stride = w * 4
+    rx0 = max(2, int(w * (roi_cx - 0.15)))
+    rx1 = min(w - 2, int(w * (roi_cx + 0.15)))
+    ry0 = max(2, int(h * (roi_cy - 0.15)))
+    ry1 = min(h - 2, int(h * (roi_cy + 0.15)))
+    step = max(2, min(rx1 - rx0, ry1 - ry0) // 40)
+    score = 0.0
+    count = 0
+    mv = memoryview(buf)
+    for y in range(ry0, ry1, step):
+        row = y * stride
+        row_next = (y + step) * stride
+        for x in range(rx0, rx1, step):
+            idx = row + x * 4
+            idx_r = idx + step * 4
+            idx_d = row_next + x * 4
+            if idx_d + 2 >= len(mv) or idx_r + 2 >= len(mv):
+                continue
+            # Use green channel (index +1 in BGRA) as fast luminance proxy
+            g = mv[idx + 1]
+            dx = g - mv[idx_r + 1]
+            dy = g - mv[idx_d + 1]
+            score += dx * dx + dy * dy
+            count += 1
+    return score / max(1, count)
+
+
+class CamarchyWindow(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Camarchy")
+        self.set_default_size(1280, 756)
+
+        self.subdevs = discover_subdevs()
+        self.pw_cams = discover_pipewire_cameras()
+        self.defaults = self._load_defaults()
+
+        self.active_cam = "rear" if "rear" in self.pw_cams else "front"
+        self.stream_w = 1280
+        self.stream_h = 960
+        self.zoom = 1.0
+        self.pipeline = None
+        self.crop_elem = None
+        self.paintable_sink = None
+        self.updating_ui = False
+
+        # Video recording state
+        self.recording = False
+        self.rec_start_ts = 0.0
+        self.rec_timer_id = None
+        self.rec_path = None
+
+        # Contrast autofocus state
+        self.af_running = False
+        self.af_steps = []
+        self.af_scores = []
+        self.af_stage = 0
+        self.af_roi = (0.5, 0.5)
+
+        self._install_css()
+        self._build_ui()
+        GLib.idle_add(self._start_camera, self.active_cam)
+
+    def _install_css(self):
+        provider = Gtk.CssProvider()
+        provider.load_from_data(b"""
+        .rec-pill {
+            background-color: rgba(210, 30, 45, 0.88);
+            color: #ffffff;
+            border-radius: 999px;
+            padding: 6px 14px;
+            font-weight: bold;
+        }
+        .af-reticle {
+            border: 2px solid #ffd43b;
+            border-radius: 10px;
+            background-color: rgba(255, 212, 59, 0.08);
+        }
+        .af-reticle-locked {
+            border: 2px solid #40c057;
+            border-radius: 10px;
+            background-color: rgba(64, 192, 87, 0.12);
+        }
+        """)
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+
+    def _load_defaults(self):
+        if CONFIG_PATH.exists():
+            try:
+                return json.loads(CONFIG_PATH.read_text())
+            except Exception:
+                pass
+        return {
+            "front": {"zoom": 1.0, "exposure": 900, "gain": 8},
+            "rear": {"zoom": 1.0, "exposure": 1990, "gain": 256, "focus": 450},
+        }
+
+    def _save_defaults(self):
+        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CONFIG_PATH.write_text(json.dumps(self.defaults, indent=2) + "\n")
+
+    def _build_ui(self):
+        root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        self.set_content(root)
+
+        # Left: Live viewfinder + overlay HUD
+        self.overlay = Gtk.Overlay()
+        self.overlay.set_hexpand(True)
+        self.overlay.set_vexpand(True)
+        root.append(self.overlay)
+
+        self.picture = Gtk.Picture()
+        self.picture.set_hexpand(True)
+        self.picture.set_vexpand(True)
+        self.picture.set_content_fit(Gtk.ContentFit.CONTAIN)
+        self.picture.add_css_class("viewfinder")
+        self.overlay.set_child(self.picture)
+
+        # Tap-to-focus gesture on viewfinder
+        tap = Gtk.GestureClick.new()
+        tap.connect("released", self._on_viewfinder_tap)
+        self.picture.add_controller(tap)
+
+        # Top-left status pill
+        self.status_lbl = Gtk.Label(label="Starting camera...")
+        self.status_lbl.set_halign(Gtk.Align.START)
+        self.status_lbl.set_valign(Gtk.Align.START)
+        self.status_lbl.set_margin_top(12)
+        self.status_lbl.set_margin_start(12)
+        self.status_lbl.add_css_class("osd")
+        self.overlay.add_overlay(self.status_lbl)
+
+        # Top-right recording indicator pill
+        self.rec_lbl = Gtk.Label(label="REC 00:00")
+        self.rec_lbl.set_halign(Gtk.Align.END)
+        self.rec_lbl.set_valign(Gtk.Align.START)
+        self.rec_lbl.set_margin_top(12)
+        self.rec_lbl.set_margin_end(12)
+        self.rec_lbl.add_css_class("rec-pill")
+        self.rec_lbl.set_visible(False)
+        self.overlay.add_overlay(self.rec_lbl)
+
+        # Focus reticle overlay (positioned via margins on tap)
+        self.af_reticle = Gtk.Box()
+        self.af_reticle.set_size_request(76, 76)
+        self.af_reticle.set_halign(Gtk.Align.START)
+        self.af_reticle.set_valign(Gtk.Align.START)
+        self.af_reticle.add_css_class("af-reticle")
+        self.af_reticle.set_can_target(False)
+        self.af_reticle.set_visible(False)
+        self.overlay.add_overlay(self.af_reticle)
+
+        # Right-hand touch control panel
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        panel.set_size_request(300, -1)
+        panel.set_margin_top(12)
+        panel.set_margin_bottom(12)
+        panel.set_margin_start(12)
+        panel.set_margin_end(12)
+        root.append(panel)
+
+        # Camera switch + Photo shutter row
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        btn_row.set_homogeneous(True)
+        panel.append(btn_row)
+
+        self.switch_btn = Gtk.Button(label="Switch Cam")
+        self.switch_btn.set_size_request(-1, 50)
+        self.switch_btn.connect("clicked", self._on_switch_cam)
+        btn_row.append(self.switch_btn)
+
+        self.shutter_btn = Gtk.Button(label="Take Photo")
+        self.shutter_btn.add_css_class("suggested-action")
+        self.shutter_btn.set_size_request(-1, 50)
+        self.shutter_btn.connect("clicked", self._on_take_photo)
+        btn_row.append(self.shutter_btn)
+
+        # Video Record + Autofocus row
+        action_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        action_row.set_homogeneous(True)
+        panel.append(action_row)
+
+        self.rec_btn = Gtk.Button(label="Record Video")
+        self.rec_btn.set_size_request(-1, 48)
+        self.rec_btn.connect("clicked", self._on_toggle_record)
+        action_row.append(self.rec_btn)
+
+        self.af_btn = Gtk.Button(label="Auto Focus")
+        self.af_btn.set_size_request(-1, 48)
+        self.af_btn.connect("clicked", lambda _b: self._start_autofocus(0.5, 0.5))
+        action_row.append(self.af_btn)
+
+        # Sliders
+        self.zoom_scale, self.zoom_val = self._make_slider(panel, "Digital Zoom", 1.0, 4.0, 0.1, 1.0, self._on_zoom_changed, fmt="{:.1f}x")
+        self.focus_box, self.focus_scale, self.focus_val = self._make_slider(panel, "Focus (VCM)", 0, 1023, 5, 450, self._on_focus_changed, with_box=True)
+        self.exp_scale, self.exp_val = self._make_slider(panel, "Exposure", 4, 1990, 10, 1000, self._on_exp_changed)
+        self.gain_scale, self.gain_val = self._make_slider(panel, "Gain", 16, 1024, 8, 64, self._on_gain_changed)
+
+        # Spacer
+        spacer = Gtk.Box()
+        spacer.set_vexpand(True)
+        panel.append(spacer)
+
+        # Save / Reset defaults buttons
+        save_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        save_row.set_homogeneous(True)
+        panel.append(save_row)
+
+        save_btn = Gtk.Button(label="Save Default")
+        save_btn.set_size_request(-1, 46)
+        save_btn.connect("clicked", self._on_save_clicked)
+        save_row.append(save_btn)
+
+        reset_btn = Gtk.Button(label="Reset")
+        reset_btn.set_size_request(-1, 46)
+        reset_btn.connect("clicked", self._on_reset_clicked)
+        save_row.append(reset_btn)
+
+    def _make_slider(self, parent, title, mn, mx, step, val, cb, fmt="{:.0f}", with_box=False):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        lbl = Gtk.Label(label=title, xalign=0)
+        lbl.set_hexpand(True)
+        vlbl = Gtk.Label(label=fmt.format(val), xalign=1)
+        hdr.append(lbl)
+        hdr.append(vlbl)
+        box.append(hdr)
+
+        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, mn, mx, step)
+        scale.set_value(val)
+        scale.set_draw_value(False)
+        scale.set_size_request(-1, 38)
+        scale.connect("value-changed", cb)
+        box.append(scale)
+        parent.append(box)
+        if with_box:
+            return box, scale, vlbl
+        return scale, vlbl
+
+    def _stop_pipeline(self):
+        if self.rec_timer_id:
+            GLib.source_remove(self.rec_timer_id)
+            self.rec_timer_id = None
+        if self.pipeline:
+            if self.recording:
+                # Send EOS so WebM container finalises cleanly
+                self.pipeline.send_event(Gst.Event.new_eos())
+                bus = self.pipeline.get_bus()
+                if bus:
+                    bus.timed_pop_filtered(2 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
+                self.recording = False
+                self.rec_lbl.set_visible(False)
+                self.rec_btn.set_label("Record Video")
+                self.rec_btn.remove_css_class("destructive-action")
+            self.pipeline.set_state(Gst.State.NULL)
+            self.pipeline = None
+            self.crop_elem = None
+            self.paintable_sink = None
+
+    def _build_pipeline_string(self, serial: str, record_path: Path | None = None) -> str:
+        base = (
+            f"pipewiresrc target-object={serial} do-timestamp=true ! "
+            f"video/x-raw,width={self.stream_w},height={self.stream_h} ! "
+            f"videocrop name=crop top=0 bottom=0 left=0 right=0 ! "
+        )
+        if not record_path:
+            return base + "videoconvert ! gtk4paintablesink name=sink"
+        escaped = str(record_path).replace('"', '\\"')
+        return (
+            base
+            + "tee name=t "
+            + "t. ! queue leaky=downstream max-size-buffers=2 ! videoconvert ! gtk4paintablesink name=sink "
+            + "t. ! queue ! videoconvert ! vp8enc deadline=1 cpu-used=8 target-bitrate=2500000 ! mux. "
+            + f'webmmux name=mux ! filesink location="{escaped}"'
+        )
+
+    def _start_camera(self, which: str, record_path: Path | None = None):
+        self._stop_pipeline()
+        self.af_running = False
+        self.pw_cams = discover_pipewire_cameras()
+        if which not in self.pw_cams:
+            which = "front" if "front" in self.pw_cams else ("rear" if "rear" in self.pw_cams else "")
+        if not which:
+            self.status_lbl.set_text("No PipeWire cameras found")
+            return False
+
+        self.active_cam = which
+        serial = self.pw_cams[which]
+        subdev = self.subdevs.get(which)
+        label = "Rear 5 MP (SC501CS)" if which == "rear" else "Front 2 MP (GC02M1)"
+        self.status_lbl.set_text(f"{label}  •  1.0x")
+
+        # Configure slider ranges for this sensor
+        self.updating_ui = True
+        try:
+            exp_r = v4l2_get_range(subdev, "exposure", (4, 1990 if which == "rear" else 1260, 1000, 1000))
+            gain_r = v4l2_get_range(subdev, "analogue_gain", (16, 1024, 64, 64) if which == "rear" else (0, 15, 4, 4))
+            d = self.defaults.get(which, {})
+
+            self.exp_scale.set_range(exp_r[0], exp_r[1])
+            self.exp_scale.set_value(d.get("exposure", exp_r[3]))
+            self.exp_val.set_text(str(int(self.exp_scale.get_value())))
+
+            self.gain_scale.set_range(gain_r[0], gain_r[1])
+            self.gain_scale.set_value(d.get("gain", gain_r[3]))
+            self.gain_val.set_text(str(int(self.gain_scale.get_value())))
+
+            self.zoom = float(d.get("zoom", 1.0))
+            self.zoom_scale.set_value(self.zoom)
+            self.zoom_val.set_text(f"{self.zoom:.1f}x")
+
+            has_lens = (which == "rear" and "lens" in self.subdevs)
+            self.focus_box.set_visible(has_lens)
+            self.af_btn.set_sensitive(has_lens)
+            if has_lens:
+                fval = int(d.get("focus", 450))
+                self.focus_scale.set_value(fval)
+                self.focus_val.set_text(str(fval))
+        finally:
+            self.updating_ui = False
+
+        self.stream_w, self.stream_h = 1280, 960
+        pipe_str = self._build_pipeline_string(serial, record_path)
+        try:
+            self.pipeline = Gst.parse_launch(pipe_str)
+            self.crop_elem = self.pipeline.get_by_name("crop")
+            self.paintable_sink = self.pipeline.get_by_name("sink")
+            paintable = self.paintable_sink.get_property("paintable")
+            self.picture.set_paintable(paintable)
+
+            bus = self.pipeline.get_bus()
+            bus.add_signal_watch()
+            bus.connect("message::error", self._on_gst_error)
+
+            self.pipeline.set_state(Gst.State.PLAYING)
+            self._apply_zoom()
+            GLib.timeout_add(600, self._apply_current_hw_controls)
+
+            if record_path:
+                self.recording = True
+                self.rec_path = record_path
+                self.rec_start_ts = time.monotonic()
+                self.rec_lbl.set_text("REC 00:00")
+                self.rec_lbl.set_visible(True)
+                self.rec_btn.set_label("Stop Recording")
+                self.rec_btn.add_css_class("destructive-action")
+                self.rec_timer_id = GLib.timeout_add(500, self._update_rec_timer)
+        except Exception as e:
+            self.status_lbl.set_text(f"Pipeline error: {e}")
+        return False
+
+    def _update_rec_timer(self):
+        if not self.recording:
+            self.rec_timer_id = None
+            return False
+        elapsed = int(time.monotonic() - self.rec_start_ts)
+        self.rec_lbl.set_text(f"REC {elapsed // 60:02d}:{elapsed % 60:02d}")
+        return True
+
+    def _on_toggle_record(self, _btn):
+        if self.recording:
+            saved = self.rec_path
+            self._start_camera(self.active_cam, record_path=None)
+            if saved:
+                self.status_lbl.set_text(f"Saved video: {saved.name}")
+                GLib.timeout_add(2500, lambda: (self._apply_zoom(), False)[1])
+        else:
+            VIDEO_DIR.mkdir(parents=True, exist_ok=True)
+            ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+            out_path = VIDEO_DIR / f"Camarchy-{self.active_cam}-{ts}.webm"
+            self._start_camera(self.active_cam, record_path=out_path)
+
+    def _on_viewfinder_tap(self, _gesture, _n_press, x, y):
+        if self.active_cam != "rear" or "lens" not in self.subdevs:
+            return
+        alloc = self.picture.get_allocation()
+        if alloc.width <= 0 or alloc.height <= 0:
+            return
+        rx = max(0.1, min(0.9, x / alloc.width))
+        ry = max(0.1, min(0.9, y / alloc.height))
+        self._show_reticle(int(x - 38), int(y - 38), locked=False)
+        self._start_autofocus(rx, ry)
+
+    def _show_reticle(self, mx: int, my: int, locked: bool):
+        self.af_reticle.set_margin_start(max(0, mx))
+        self.af_reticle.set_margin_top(max(0, my))
+        if locked:
+            self.af_reticle.remove_css_class("af-reticle")
+            self.af_reticle.add_css_class("af-reticle-locked")
+        else:
+            self.af_reticle.remove_css_class("af-reticle-locked")
+            self.af_reticle.add_css_class("af-reticle")
+        self.af_reticle.set_visible(True)
+
+    def _measure_current_sharpness(self) -> float:
+        paintable = self.picture.get_paintable()
+        if not paintable:
+            return 0.0
+        w = min(320, max(16, paintable.get_intrinsic_width() // 4))
+        h = min(240, max(16, paintable.get_intrinsic_height() // 4))
+        snap = Gtk.Snapshot()
+        paintable.snapshot(snap, w, h)
+        node = snap.to_node()
+        if not node:
+            return 0.0
+        native = self.get_native()
+        if not native:
+            return 0.0
+        renderer = native.get_renderer()
+        if not renderer:
+            return 0.0
+        tex = renderer.render_texture(node, None)
+        data = tex.download_bytes()
+        buf = data.get_data()
+        return compute_sharpness_from_bgra(buf, tex.get_width(), tex.get_height(), self.af_roi[0], self.af_roi[1])
+
+    def _start_autofocus(self, roi_x: float = 0.5, roi_y: float = 0.5):
+        if self.af_running or self.active_cam != "rear" or "lens" not in self.subdevs:
+            return
+        self.af_running = True
+        self.af_roi = (roi_x, roi_y)
+        self.af_stage = 1
+        self.af_steps = [120, 260, 400, 540, 680, 820]
+        self.af_scores = []
+        self.af_btn.set_sensitive(False)
+        self.status_lbl.set_text("Focusing...")
+        self._step_autofocus()
+
+    def _step_autofocus(self):
+        if not self.af_running or self.active_cam != "rear" or "lens" not in self.subdevs:
+            self.af_running = False
+            self.af_btn.set_sensitive(self.active_cam == "rear" and "lens" in self.subdevs)
+            return False
+        idx = len(self.af_scores)
+        if idx < len(self.af_steps):
+            pos = self.af_steps[idx]
+            v4l2_set(self.subdevs["lens"], "focus_absolute", pos)
+            GLib.timeout_add(160, self._sample_autofocus, pos)
+        else:
+            best_pos, _best_score = max(self.af_scores, key=lambda item: item[1])
+            if self.af_stage == 1:
+                self.af_stage = 2
+                lo = max(0, best_pos - 90)
+                hi = min(1023, best_pos + 90)
+                self.af_steps = list(range(lo, hi + 1, 30))
+                self.af_scores = []
+                self._step_autofocus()
+            else:
+                v4l2_set(self.subdevs["lens"], "focus_absolute", best_pos)
+                self.updating_ui = True
+                try:
+                    self.focus_scale.set_value(best_pos)
+                    self.focus_val.set_text(str(best_pos))
+                finally:
+                    self.updating_ui = False
+                self.af_running = False
+                self.af_btn.set_sensitive(True)
+                self.status_lbl.set_text(f"Focus locked: {best_pos}")
+                if self.af_reticle.get_visible():
+                    self.af_reticle.remove_css_class("af-reticle")
+                    self.af_reticle.add_css_class("af-reticle-locked")
+                    GLib.timeout_add(1400, lambda: (self.af_reticle.set_visible(False), False)[1])
+                GLib.timeout_add(1800, lambda: (self._apply_zoom(), False)[1])
+        return False
+
+    def _sample_autofocus(self, pos: int):
+        if not self.af_running:
+            return False
+        score = self._measure_current_sharpness()
+        self.af_scores.append((pos, score))
+        self._step_autofocus()
+        return False
+
+    def _apply_current_hw_controls(self):
+        subdev = self.subdevs.get(self.active_cam)
+        if subdev:
+            v4l2_set(subdev, "exposure", int(self.exp_scale.get_value()))
+            v4l2_set(subdev, "analogue_gain", int(self.gain_scale.get_value()))
+        if self.active_cam == "rear" and "lens" in self.subdevs:
+            v4l2_set(self.subdevs["lens"], "focus_absolute", int(self.focus_scale.get_value()))
+        return False
+
+    def _on_gst_error(self, bus, msg):
+        err, dbg = msg.parse_error()
+        self.status_lbl.set_text(f"Stream error: {err.message}")
+
+    def _apply_zoom(self):
+        if not self.crop_elem:
+            return
+        z = max(1.0, min(4.0, self.zoom))
+        crop_w = int(self.stream_w * (1.0 - 1.0 / z) / 2.0) & ~1
+        crop_h = int(self.stream_h * (1.0 - 1.0 / z) / 2.0) & ~1
+        self.crop_elem.set_property("left", crop_w)
+        self.crop_elem.set_property("right", crop_w)
+        self.crop_elem.set_property("top", crop_h)
+        self.crop_elem.set_property("bottom", crop_h)
+        label = "Rear 5 MP (SC501CS)" if self.active_cam == "rear" else "Front 2 MP (GC02M1)"
+        self.status_lbl.set_text(f"{label}  •  {z:.1f}x")
+
+    def _on_zoom_changed(self, scale):
+        if self.updating_ui:
+            return
+        self.zoom = scale.get_value()
+        self.zoom_val.set_text(f"{self.zoom:.1f}x")
+        self._apply_zoom()
+
+    def _on_focus_changed(self, scale):
+        if self.updating_ui:
+            return
+        v = int(scale.get_value())
+        self.focus_val.set_text(str(v))
+        if "lens" in self.subdevs:
+            v4l2_set(self.subdevs["lens"], "focus_absolute", v)
+
+    def _on_exp_changed(self, scale):
+        if self.updating_ui:
+            return
+        v = int(scale.get_value())
+        self.exp_val.set_text(str(v))
+        v4l2_set(self.subdevs.get(self.active_cam), "exposure", v)
+
+    def _on_gain_changed(self, scale):
+        if self.updating_ui:
+            return
+        v = int(scale.get_value())
+        self.gain_val.set_text(str(v))
+        v4l2_set(self.subdevs.get(self.active_cam), "analogue_gain", v)
+
+    def _on_switch_cam(self, _btn):
+        nxt = "front" if self.active_cam == "rear" else "rear"
+        self._start_camera(nxt)
+
+    def _on_take_photo(self, _btn):
+        if not self.paintable_sink:
+            return
+        PHOTO_DIR.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        out_path = PHOTO_DIR / f"Camarchy-{self.active_cam}-{ts}.png"
+        paintable = self.picture.get_paintable()
+        if not paintable:
+            return
+        w = max(1, paintable.get_intrinsic_width())
+        h = max(1, paintable.get_intrinsic_height())
+        snap = Gtk.Snapshot()
+        paintable.snapshot(snap, w, h)
+        node = snap.to_node()
+        if not node:
+            return
+        renderer = self.get_native().get_renderer()
+        tex = renderer.render_texture(node, None)
+        tex.save_to_png(str(out_path))
+        self.status_lbl.set_text(f"Saved: {out_path.name}")
+        GLib.timeout_add(2000, lambda: (self._apply_zoom(), False)[1])
+
+    def _on_save_clicked(self, _btn):
+        entry = {
+            "zoom": round(self.zoom, 2),
+            "exposure": int(self.exp_scale.get_value()),
+            "gain": int(self.gain_scale.get_value()),
+        }
+        if self.active_cam == "rear":
+            entry["focus"] = int(self.focus_scale.get_value())
+        self.defaults[self.active_cam] = entry
+        self._save_defaults()
+        self.status_lbl.set_text(f"Saved defaults for {self.active_cam}")
+        GLib.timeout_add(2000, lambda: (self._apply_zoom(), False)[1])
+
+    def _on_reset_clicked(self, _btn):
+        self.defaults = {
+            "front": {"zoom": 1.0, "exposure": 900, "gain": 8},
+            "rear": {"zoom": 1.0, "exposure": 1990, "gain": 256, "focus": 450},
+        }
+        self._save_defaults()
+        self._start_camera(self.active_cam)
+
+    def do_close_request(self):
+        self._stop_pipeline()
+        return False
+
+
+class CamarchyApp(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="io.github.layolayo.Camarchy", flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+
+    def do_activate(self):
+        win = self.props.active_window or CamarchyWindow(self)
+        win.present()
+
+
+if __name__ == "__main__":
+    app = CamarchyApp()
+    sys.exit(app.run(sys.argv))

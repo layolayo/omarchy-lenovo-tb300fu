@@ -1,0 +1,12 @@
+[Unit]
+Description=TB300FU MediaTek CONSYS GNSS (/dev/stpgps) gpsd Bridge
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/tb300fu-gpsd-bridge
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

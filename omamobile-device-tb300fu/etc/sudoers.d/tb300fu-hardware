@@ -1,0 +1,10 @@
+# Allow wheel group (tablet user) to control TB300FU hardware helpers without a password
+%wheel ALL=(root) NOPASSWD: \
+  /usr/local/bin/tb300fu-charger-ctl, \
+  /usr/local/bin/tb300fu-power-profile, \
+  /usr/local/bin/tb300fu-usb-role, \
+  /usr/local/bin/toggle-headphones, \
+  /usr/local/bin/toggle-autobrightness, \
+  /usr/local/bin/omamobile-gnss, \
+  /usr/bin/systemctl start tb300fu-gps.service, \
+  /usr/bin/systemctl stop tb300fu-gps.service

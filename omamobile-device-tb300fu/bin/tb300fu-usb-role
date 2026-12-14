@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""
+TB300FU USB Type-C (RT1711H) & USB OTG Role Switch utility.
+
+Usage:
+  tb300fu-usb-role status              -> JSON status of Type-C port & USB role switch
+  tb300fu-usb-role set <host|device|none> -> switch USB OTG role via /sys/class/usb_role
+"""
+
+import glob
+import json
+import sys
+from pathlib import Path
+
+
+def read_str(p: Path, default: str = "") -> str:
+    try:
+        return p.read_text().strip()
+    except OSError:
+        return default
+
+
+def find_role_switch() -> Path | None:
+    paths = sorted(glob.glob("/sys/class/usb_role/*/role"))
+    return Path(paths[0]) if paths else None
+
+
+def find_typec_port() -> Path | None:
+    paths = sorted(glob.glob("/sys/class/typec/port*"))
+    return Path(paths[0]) if paths else None
+
+
+def get_status() -> dict:
+    role_p = find_role_switch()
+    port_p = find_typec_port()
+    return {
+        "role_switch_available": role_p is not None,
+        "usb_role": read_str(role_p, "unknown") if role_p else "unavailable",
+        "typec_available": port_p is not None,
+        "data_role": read_str(port_p / "data_role", "unavailable") if port_p else "unavailable",
+        "power_role": read_str(port_p / "power_role", "unavailable") if port_p else "unavailable",
+        "orientation": read_str(port_p / "orientation", "unknown") if port_p else "unknown",
+    }
+
+
+def set_role(role: str) -> int:
+    if role not in ("host", "device", "none"):
+        print(f"Invalid USB role: {role} (use host, device, or none)", file=sys.stderr)
+        return 1
+    role_p = find_role_switch()
+    if role_p is None:
+        print("USB role switch not available in sysfs", file=sys.stderr)
+        return 1
+    try:
+        role_p.write_text(f"{role}\n")
+        return 0
+    except OSError as e:
+        print(f"Failed to set USB role: {e}", file=sys.stderr)
+        return 1
+
+
+def main() -> int:
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if cmd == "status":
+        print(json.dumps(get_status()))
+        return 0
+    if cmd == "set" and len(sys.argv) > 2:
+        return set_role(sys.argv[2])
+    print("Usage: tb300fu-usb-role <status|set <host|device|none>>", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

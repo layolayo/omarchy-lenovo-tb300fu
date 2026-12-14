@@ -1,0 +1,298 @@
+From: Lenovo TB300FU Linux Port <tb300fu@omarchy.org>
+Subject: [PATCH 7/7] tb300fu: enable MC3416 accel, BQ25601 OTG VBUS boost, and 3.5 mm jack detect
+
+1. drivers/iio/accel/mc3230.c:
+   Add support for the mCube MC3416 16-bit 3-axis accelerometer (I2C 0x4c,
+   chip ID 0xa0, product code 0x22, 16-bit signed X/Y/Z at 0x0d/0x0f/0x11,
+   +/-2g range configured via register 0x20 = 0x09).
+2. drivers/power/supply/bq256xx_charger.c:
+   Register an optional 5 V OTG VBUS boost regulator (child node "otg-vbus")
+   controlling REG01 bit 5 (OTG_CONFIG) so RT1711H Type-C host mode can power
+   external USB peripherals.
+3. sound/soc/mediatek/mt6765/mt6765-mt6357.c:
+   Register an ALSA SoC Headphone Jack ("Headphone Jack", SND_JACK_HEADPHONE)
+   when "hp-det-gpios" is present in the sound card Device Tree node.
+
+Required kernel config options:
+  CONFIG_MC3230=y
+  CONFIG_STK3310=y
+  CONFIG_TYPEC_RT1711H=y
+
+---
+ drivers/iio/accel/mc3230.c                | 48 ++++++++++++++++---
+ drivers/power/supply/bq256xx_charger.c    | 75 +++++++++++++++++++++++++++++++
+ sound/soc/mediatek/mt6765/mt6765-mt6357.c | 28 +++++++++++-
+ 3 files changed, 143 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/iio/accel/mc3230.c b/drivers/iio/accel/mc3230.c
+--- a/drivers/iio/accel/mc3230.c
++++ b/drivers/iio/accel/mc3230.c
+@@ -16,6 +16,11 @@
+ #define MC3230_REG_XOUT			0x00
+ #define MC3230_REG_YOUT			0x01
+ #define MC3230_REG_ZOUT			0x02
++#define MC3416_REG_XOUT_L		0x0d
++#define MC3416_REG_YOUT_L		0x0f
++#define MC3416_REG_ZOUT_L		0x11
++#define MC3416_REG_RANGE		0x20
++#define MC3416_RANGE_2G_LPF		0x09
+ 
+ #define MC3230_REG_MODE			0x07
+ #define MC3230_MODE_OPCON_MASK		0x03
+@@ -36,6 +41,7 @@ struct mc3230_chip_info {
+ 	const u8 chip_id;
+ 	const u8 product_code;
+ 	const int scale;
++	const bool is_16bit;
+ };
+ 
+ static const struct mc3230_chip_info mc3230_chip_info = {
+@@ -54,6 +60,15 @@ static const struct mc3230_chip_info mc3510c_chip_info = {
+ 	.scale = 625000000,
+ };
+ 
++static const struct mc3230_chip_info mc3416_chip_info = {
++	.name = "mc3416",
++	.chip_id = 0xa0,
++	.product_code = 0x22,
++	/* +/-2g, 16-bit signed: 9.80665 / 16384 = 0.000598550 m/s^2/LSB */
++	.scale = 598550,
++	.is_16bit = true,
++};
++
+ #define MC3230_CHANNEL(reg, axis) {	\
+ 	.type = IIO_ACCEL,	\
+ 	.address = reg,	\
+@@ -88,6 +103,12 @@ static const struct iio_chan_spec mc3230_channels[] = {
+ 	MC3230_CHANNEL(MC3230_REG_ZOUT, Z),
+ };
+ 
++static const struct iio_chan_spec mc3416_channels[] = {
++	MC3230_CHANNEL(MC3416_REG_XOUT_L, X),
++	MC3230_CHANNEL(MC3416_REG_YOUT_L, Y),
++	MC3230_CHANNEL(MC3416_REG_ZOUT_L, Z),
++};
++
+ static int mc3230_set_opcon(struct mc3230_data *data, int opcon)
+ {
+ 	int ret;
+@@ -119,10 +140,17 @@ static int mc3230_read_raw(struct iio_dev *indio_dev,
+ 
+ 	switch (mask) {
+ 	case IIO_CHAN_INFO_RAW:
+-		ret = i2c_smbus_read_byte_data(data->client, chan->address);
+-		if (ret < 0)
+-			return ret;
+-		*val = sign_extend32(ret, 7);
++		if (data->chip_info->is_16bit) {
++			ret = i2c_smbus_read_word_data(data->client, chan->address);
++			if (ret < 0)
++				return ret;
++			*val = sign_extend32(ret, 15);
++		} else {
++			ret = i2c_smbus_read_byte_data(data->client, chan->address);
++			if (ret < 0)
++				return ret;
++			*val = sign_extend32(ret, 7);
++		}
+ 		return IIO_VAL_INT;
+ 	case IIO_CHAN_INFO_SCALE:
+ 		*val = 0;
+@@ -174,8 +202,16 @@ static int mc3230_probe(struct i2c_client *client)
+ 	indio_dev->info = &mc3230_info;
+ 	indio_dev->name = chip_info->name;
+ 	indio_dev->modes = INDIO_DIRECT_MODE;
+-	indio_dev->channels = mc3230_channels;
+-	indio_dev->num_channels = ARRAY_SIZE(mc3230_channels);
++	if (chip_info->is_16bit) {
++		indio_dev->channels = mc3416_channels;
++		indio_dev->num_channels = ARRAY_SIZE(mc3416_channels);
++		/* Place MC3416 in standby before configuring +/-2g range */
++		i2c_smbus_write_byte_data(client, MC3230_REG_MODE, 0x00);
++		i2c_smbus_write_byte_data(client, MC3416_REG_RANGE, MC3416_RANGE_2G_LPF);
++	} else {
++		indio_dev->channels = mc3230_channels;
++		indio_dev->num_channels = ARRAY_SIZE(mc3230_channels);
++	}
+ 
+ 	ret = mc3230_set_opcon(data, MC3230_MODE_OPCON_WAKE);
+ 	if (ret < 0)
+@@ -221,12 +257,14 @@ static DEFINE_SIMPLE_DEV_PM_OPS(mc3230_pm_ops, mc3230_suspend, mc3230_resume);
+ static const struct i2c_device_id mc3230_i2c_id[] = {
+ 	{ .name = "mc3230", .driver_data = (kernel_ulong_t)&mc3230_chip_info },
+ 	{ .name = "mc3510c", .driver_data = (kernel_ulong_t)&mc3510c_chip_info },
++	{ .name = "mc3416", .driver_data = (kernel_ulong_t)&mc3416_chip_info },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(i2c, mc3230_i2c_id);
+ 
+ static const struct of_device_id mc3230_of_match[] = {
+ 	{ .compatible = "mcube,mc3230", &mc3230_chip_info },
+ 	{ .compatible = "mcube,mc3510c", &mc3510c_chip_info },
++	{ .compatible = "mcube,mc3416", &mc3416_chip_info },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, mc3230_of_match);
+diff --git a/drivers/power/supply/bq256xx_charger.c b/drivers/power/supply/bq256xx_charger.c
+--- a/drivers/power/supply/bq256xx_charger.c
++++ b/drivers/power/supply/bq256xx_charger.c
+@@ -12,6 +12,8 @@
+ #include <linux/pm.h>
+ #include <linux/power_supply.h>
+ #include <linux/regmap.h>
++#include <linux/regulator/driver.h>
++#include <linux/regulator/of_regulator.h>
+ #include <linux/types.h>
+ #include <linux/usb/phy.h>
+ #include <linux/device.h>
+@@ -73,6 +75,10 @@
+ #define BQ256XX_WDT_BIT_SHIFT	4
+ 
+ #define BQ256XX_CHG_CONFIG_MASK		BIT(4)
++#define BQ256XX_OTG_CONFIG_MASK		BIT(5)
+ #define BQ256XX_CHG_CONFIG_BIT_SHIFT	4
++
++struct bq256xx_device;
++static int bq256xx_register_otg_vbus(struct bq256xx_device *bq);
+ 
+ #define BQ256XX_ITERM_MASK		GENMASK(3, 0)
+@@ -1918,12 +1921,84 @@ static int bq256xx_probe(struct i2c_client *client)
+ 		return ret;
+ 	}
+ 
++	ret = bq256xx_register_otg_vbus(bq);
++	if (ret)
++		return ret;
++
+ 	if (bq->jeita_enabled)
+ 		schedule_delayed_work(&bq->jeita_work, msecs_to_jiffies(2000));
+ 
+ 	return ret;
+ }
+ 
++#ifdef CONFIG_REGULATOR
++static int bq256xx_otg_vbus_enable(struct regulator_dev *rdev)
++{
++	struct bq256xx_device *bq = rdev_get_drvdata(rdev);
++
++	return regmap_update_bits(bq->regmap, BQ256XX_CHARGER_CONTROL_0,
++				  BQ256XX_OTG_CONFIG_MASK, BQ256XX_OTG_CONFIG_MASK);
++}
++
++static int bq256xx_otg_vbus_disable(struct regulator_dev *rdev)
++{
++	struct bq256xx_device *bq = rdev_get_drvdata(rdev);
++
++	return regmap_update_bits(bq->regmap, BQ256XX_CHARGER_CONTROL_0,
++				  BQ256XX_OTG_CONFIG_MASK, 0);
++}
++
++static int bq256xx_otg_vbus_is_enabled(struct regulator_dev *rdev)
++{
++	struct bq256xx_device *bq = rdev_get_drvdata(rdev);
++	unsigned int val;
++	int ret;
++
++	ret = regmap_read(bq->regmap, BQ256XX_CHARGER_CONTROL_0, &val);
++	if (ret)
++		return ret;
++
++	return !!(val & BQ256XX_OTG_CONFIG_MASK);
++}
++
++static const struct regulator_ops bq256xx_otg_vbus_ops = {
++	.enable = bq256xx_otg_vbus_enable,
++	.disable = bq256xx_otg_vbus_disable,
++	.is_enabled = bq256xx_otg_vbus_is_enabled,
++};
++
++static const struct regulator_desc bq256xx_otg_vbus_desc = {
++	.name = "bq256xx-otg-vbus",
++	.of_match = "otg-vbus",
++	.ops = &bq256xx_otg_vbus_ops,
++	.type = REGULATOR_VOLTAGE,
++	.owner = THIS_MODULE,
++	.fixed_uV = 5000000,
++	.n_voltages = 1,
++};
++
++static int bq256xx_register_otg_vbus(struct bq256xx_device *bq)
++{
++	struct regulator_config cfg = {
++		.dev = bq->dev,
++		.driver_data = bq,
++	};
++	struct device_node *np;
++	struct regulator_dev *rdev;
++
++	np = of_get_child_by_name(bq->dev->of_node, "otg-vbus");
++	if (!np)
++		return 0;
++	of_node_put(np);
++
++	rdev = devm_regulator_register(bq->dev, &bq256xx_otg_vbus_desc, &cfg);
++	if (IS_ERR(rdev))
++		return dev_err_probe(bq->dev, PTR_ERR(rdev),
++				     "failed to register otg-vbus regulator\n");
++	return 0;
++}
++#else
++static inline int bq256xx_register_otg_vbus(struct bq256xx_device *bq)
++{
++	return 0;
++}
++#endif
++
+ static int bq256xx_suspend(struct device *dev)
+diff --git a/sound/soc/mediatek/mt6765/mt6765-mt6357.c b/sound/soc/mediatek/mt6765/mt6765-mt6357.c
+--- a/sound/soc/mediatek/mt6765/mt6765-mt6357.c
++++ b/sound/soc/mediatek/mt6765/mt6765-mt6357.c
+@@ -11,6 +11,7 @@
+ #include <linux/pinctrl/consumer.h>
+ #include <linux/platform_device.h>
+ 
++#include <sound/jack.h>
+ #include <sound/soc.h>
+ 
+ #include "mt6765-afe-common.h"
+@@ -34,6 +35,8 @@ struct mt6765_mt6357_priv {
+ 	struct pinctrl *pinctrl;
+ 	struct pinctrl_state *pin_states[PIN_STATE_MAX];
+ 	struct gpio_descs *spk_en_gpios;
++	struct snd_soc_jack hp_jack;
++	struct snd_soc_jack_gpio hp_jack_gpio;
+ };
+ 
+ static int mt6765_mt6357_spk_event(struct snd_soc_dapm_widget *w,
+@@ -312,8 +315,29 @@ static int mt6765_mt6357_dev_probe(struct platform_device *pdev)
+ 	snd_soc_card_set_drvdata(card, priv);
+ 
+ 	ret = devm_snd_soc_register_card(dev, card);
+-	if (ret)
++	if (ret) {
+ 		dev_err_probe(dev, ret, "failed to register card\n");
++		goto err_put_nodes;
++	}
++
++	if (of_property_present(dev->of_node, "hp-det-gpios")) {
++		ret = snd_soc_card_jack_new(card, "Headphone Jack",
++					    SND_JACK_HEADPHONE, &priv->hp_jack);
++		if (ret) {
++			dev_warn(dev, "failed to create Headphone Jack: %d\n", ret);
++			ret = 0;
++		} else {
++			priv->hp_jack_gpio.gpiod_dev = dev;
++			priv->hp_jack_gpio.name = "hp-det";
++			priv->hp_jack_gpio.report = SND_JACK_HEADPHONE;
++			priv->hp_jack_gpio.debounce_time = 200;
++			ret = snd_soc_jack_add_gpios(&priv->hp_jack, 1,
++						     &priv->hp_jack_gpio);
++			if (ret) {
++				dev_warn(dev, "failed to add hp-det gpio: %d\n", ret);
++				ret = 0;
++			}
++		}
++	}
+ 
+ err_put_nodes:
+ 	of_node_put(amp_node);

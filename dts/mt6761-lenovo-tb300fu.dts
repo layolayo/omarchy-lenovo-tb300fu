@@ -10,6 +10,7 @@
 #include <dt-bindings/iio/adc/mediatek,mt6357-auxadc.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/pinctrl/mediatek,mt6765-pinfunc.h>
+#include <dt-bindings/usb/pd.h>
 #include "mt6765.dtsi"
 #include "mt6357.dtsi"
 
@@ -76,9 +77,10 @@
 		compatible = "mediatek,mt6765-mt6357-sound";
 		model = "lenovo-tb300fu";
 		mediatek,platform = <&afe>;
+		hp-det-gpios = <&pio 9 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default", "aud_mosi_off", "aud_mosi_on",
 				"aud_miso_off", "aud_miso_on";
-		pinctrl-0 = <&x606f_spk_amp_pins>;
+		pinctrl-0 = <&x606f_spk_amp_pins &tb300fu_hp_det_pins>;
 		pinctrl-1 = <&x606f_aud_mosi_off_pins>;
 		pinctrl-2 = <&x606f_aud_mosi_on_pins>;
 		pinctrl-3 = <&x606f_aud_miso_off_pins>;
@@ -607,26 +609,9 @@
 };
 
 
-/*
- * Bosch BMA253 accelerometer on SCP_SPI0 (GPIO13-16), muxed to AP SPI4
- * (mode 2) so mainline Linux reads it directly without the SCP hub.
- */
+/* TB300FU uses i2c1 MC3416 accelerometer (not SPI4 BMA253). */
 &spi4 {
-	pinctrl-names = "default";
-	pinctrl-0 = <&x606f_spi4_pins>;
-	mediatek,pad-select = <0>;
-	status = "okay";
-
-	accelerometer@0 {
-		compatible = "bosch,bma253";
-		reg = <0>;
-		spi-max-frequency = <1000000>;
-		vdd-supply = <&mt6357_vio28_reg>;
-		vddio-supply = <&mt6357_vio18_reg>;
-		mount-matrix = "0", "-1", "0",
-			       "-1", "0", "0",
-			       "0", "0", "-1";
-	};
+	status = "disabled";
 };
 
 &i2c1 {
@@ -636,10 +621,10 @@
 	mediatek,use-open-drain;
 	status = "okay";
 
-	/* Lite-On LTR-578 ALS/PS; ALS registers are compatible with LTR-308. */
-	light-sensor@53 {
-		compatible = "liteon,ltr308";
-		reg = <0x53>;
+	/* mCube MC3416 16-bit 3-axis accelerometer */
+	accelerometer@4c {
+		compatible = "mcube,mc3416";
+		reg = <0x4c>;
 	};
 };
 
@@ -650,23 +635,34 @@
 	mediatek,use-open-drain;
 	status = "okay";
 
-
-
-	wusb3801: typec@60 {
-		compatible = "willsemi,wusb3801";
-		reg = <0x60>;
+	rt1711h: typec@4e {
+		compatible = "richtek,rt1711h";
+		reg = <0x4e>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&tb300fu_tcpc_irq_pins>;
+		interrupt-parent = <&pio>;
+		interrupts = <5 IRQ_TYPE_LEVEL_LOW>;
+		vbus-supply = <&bq25601_otg_vbus>;
 
 		connector {
 			compatible = "usb-c-connector";
 			label = "USB-C";
 			power-role = "dual";
-			try-power-role = "sink";
 			data-role = "dual";
-			typec-power-opmode = "default";
+			try-power-role = "sink";
+			source-pdos = <PDO_FIXED(5000, 500, PDO_FIXED_DUAL_ROLE |
+						 PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
+			sink-pdos = <PDO_FIXED(5000, 2000, PDO_FIXED_DUAL_ROLE |
+					       PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
+			op-sink-microwatt = <10000000>;
+
+			port {
+				tb300fu_typec_hs: endpoint {
+					remote-endpoint = <&tb300fu_usb_role>;
+				};
+			};
 		};
 	};
-
-
 };
 
 &spm_sleep {
@@ -726,9 +722,17 @@
 &usb2 {
 	assigned-clocks = <&topckgen CLK_TOP_USB_TOP_SEL>;
 	assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL3_D4>;
-	dr_mode = "peripheral";
+	dr_mode = "otg";
+	role-switch-default-mode = "peripheral";
+	usb-role-switch;
 	maximum-speed = "high-speed";
 	status = "okay";
+
+	port {
+		tb300fu_usb_role: endpoint {
+			remote-endpoint = <&tb300fu_typec_hs>;
+		};
+	};
 };
 
 /* Internal eMMC and microSD; initramfs storage guard keeps all mmcblk* ro=1 unless allowlisted. */
@@ -1101,6 +1105,22 @@
 		monitored-battery = <&bat_pack>;
 		input-current-limit-microamp = <2000000>;
 		input-voltage-limit-microvolt = <4500000>;
+
+		bq25601_otg_vbus: otg-vbus {
+			regulator-name = "bq25601-otg-vbus";
+			regulator-min-microvolt = <5000000>;
+			regulator-max-microvolt = <5000000>;
+		};
+	};
+
+	/* Sensortek STK3311A Ambient Light & Proximity Sensor (ID 0x15) */
+	light-sensor@48 {
+		compatible = "sensortek,stk3311";
+		reg = <0x48>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&tb300fu_alsps_irq_pins>;
+		interrupt-parent = <&pio>;
+		interrupts = <6 IRQ_TYPE_LEVEL_LOW>;
 	};
 };
 
@@ -1226,6 +1246,30 @@
 		pins-ctrl {
 			pinmux = <PINMUX_GPIO98__FUNC_GPIO98>,
 				 <PINMUX_GPIO102__FUNC_GPIO102>;
+		};
+	};
+
+	tb300fu_tcpc_irq_pins: tcpc-irq-pins {
+		pins-irq {
+			pinmux = <PINMUX_GPIO5__FUNC_GPIO5>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	tb300fu_alsps_irq_pins: alsps-irq-pins {
+		pins-irq {
+			pinmux = <PINMUX_GPIO6__FUNC_GPIO6>;
+			input-enable;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+	};
+
+	tb300fu_hp_det_pins: hp-det-pins {
+		pins-irq {
+			pinmux = <PINMUX_GPIO9__FUNC_GPIO9>;
+			input-enable;
+			bias-disable;
 		};
 	};
 };

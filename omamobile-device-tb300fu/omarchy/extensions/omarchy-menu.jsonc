@@ -88,5 +88,9 @@
   "setup.vnc-stop": {"icon": "󰢹", "label": "VNC: On", "description": "wayvnc running on port 5900", "when": "pgrep -x wayvnc >/dev/null", "action": "/usr/local/bin/toggle-vnc"},
   "setup.audio-speakers": {"icon": "󰋋", "label": "Audio: 3.5 mm", "description": "Switch back to built-in speakers", "when": "grep -qx 1 /run/tb300fu-headphones 2>/dev/null", "action": "/usr/local/bin/toggle-headphones speakers"},
   "setup.audio-headphones": {"icon": "󰕾", "label": "Audio: Speakers", "description": "Mute speakers for 3.5 mm headphones", "when": "! grep -qx 1 /run/tb300fu-headphones 2>/dev/null", "action": "/usr/local/bin/toggle-headphones headphones"},
+  "setup.autobright-off": {"icon": "󰃠", "label": "Auto-Brightness: On", "description": "Disable automatic ambient light brightness", "when": "grep -qx 1 /run/tb300fu-autobrightness 2>/dev/null", "action": "/usr/local/bin/toggle-autobrightness off"},
+  "setup.autobright-on": {"icon": "󰃞", "label": "Auto-Brightness: Off", "description": "Adjust screen brightness from ambient light sensor", "when": "! grep -qx 1 /run/tb300fu-autobrightness 2>/dev/null", "action": "/usr/local/bin/toggle-autobrightness on"},
+  "setup.hardware-controls": {"icon": "󰒓", "label": "Hardware Controls", "description": "Battery limits, CPU power profile, sensors, USB OTG, and GNSS", "action": "/usr/local/bin/tb300fu-controls"},
+  "setup.camarchy": {"icon": "󰄀", "label": "Camarchy Camera", "description": "Dual camera viewfinder, autofocus, manual exposure, and video", "action": "/usr/local/bin/camarchy"},
   "setup.vnc-start": {"icon": "󰢹", "label": "VNC: Off", "description": "Start wayvnc on port 5900", "when": "! pgrep -x wayvnc >/dev/null", "action": "/usr/local/bin/toggle-vnc"},
 }

@@ -4,6 +4,7 @@ from pathlib import Path
 
 I2C_SLAVE = 0x0703
 FLAG = Path("/run/tb300fu-headphones")
+MANUAL_FLAG = Path("/run/tb300fu-jack-manual")
 
 def set_amps(enable: bool):
     fd = os.open("/dev/i2c-3", os.O_RDWR)
@@ -23,7 +24,11 @@ def set_amps(enable: bool):
 
 cur_hp = FLAG.exists() and FLAG.read_text().strip() == "1"
 mode = sys.argv[1] if len(sys.argv) > 1 else ("speakers" if cur_hp else "headphones")
-if mode == "headphones":
+if mode == "auto-on":
+    MANUAL_FLAG.unlink(missing_ok=True)
+elif mode == "auto-off":
+    MANUAL_FLAG.write_text("1\n")
+elif mode == "headphones":
     set_amps(False)
     FLAG.write_text("1\n")
 else:

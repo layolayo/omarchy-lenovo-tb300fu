@@ -21,6 +21,13 @@ curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp \
 echo "==> Installing TB300FU helper binaries..."
 install -Dm755 "$SRC_DIR/bin/enable-tb300fu-audio" /usr/local/bin/enable-tb300fu-audio
 install -Dm755 "$SRC_DIR/bin/tb300fu-autorotate" /usr/local/bin/tb300fu-autorotate
+install -Dm755 "$SRC_DIR/bin/tb300fu-jackd" /usr/local/bin/tb300fu-jackd
+install -Dm755 "$SRC_DIR/bin/tb300fu-gpsd-bridge" /usr/local/bin/tb300fu-gpsd-bridge
+install -Dm755 "$SRC_DIR/bin/tb300fu-power-profile" /usr/local/bin/tb300fu-power-profile
+install -Dm755 "$SRC_DIR/bin/tb300fu-charger-ctl" /usr/local/bin/tb300fu-charger-ctl
+install -Dm755 "$SRC_DIR/bin/tb300fu-usb-role" /usr/local/bin/tb300fu-usb-role
+install -Dm755 "$SRC_DIR/bin/tb300fu-controls" /usr/local/bin/tb300fu-controls
+install -Dm755 "$SRC_DIR/bin/camarchy" /usr/local/bin/camarchy
 install -Dm755 "$SRC_DIR/bin/rotate-screen" /usr/local/bin/rotate-screen
 install -Dm755 "$SRC_DIR/bin/start-omarchy" /usr/local/bin/start-omarchy
 install -Dm755 "$SRC_DIR/bin/omamobile-gnss" /usr/local/bin/omamobile-gnss
@@ -29,6 +36,7 @@ install -Dm755 "$SRC_DIR/bin/yay" /usr/local/bin/yay
 install -Dm755 "$SRC_DIR/bin/chromium" /usr/local/bin/chromium
 install -Dm755 "$SRC_DIR/bin/toggle-vnc" /usr/local/bin/toggle-vnc
 install -Dm755 "$SRC_DIR/bin/toggle-headphones" /usr/local/bin/toggle-headphones
+install -Dm755 "$SRC_DIR/bin/toggle-autobrightness" /usr/local/bin/toggle-autobrightness
 install -Dm755 "$SRC_DIR/bin/patch-tb300fu-quicksettings" /usr/local/bin/patch-tb300fu-quicksettings
 install -Dm755 "$SRC_DIR/bin/patch-tb300fu-bar" /usr/local/bin/patch-tb300fu-bar
 install -Dm755 "$SRC_DIR/bin/xdg-terminal-exec" /usr/local/bin/xdg-terminal-exec
@@ -36,9 +44,12 @@ install -Dm755 "$SRC_DIR/bin/tb300fu-selftest" /usr/local/bin/tb300fu-selftest
 install -Dm755 "$SRC_DIR/bin/tb300fu-hwprobe" /usr/local/bin/tb300fu-hwprobe
 install -Dm755 "$SRC_DIR/bin/omamobile-bt-addr" /usr/bin/omamobile-bt-addr
 
-echo "==> Installing systemd units, drop-ins, D-Bus policy, and WirePlumber soft-volume..."
+echo "==> Installing systemd units, drop-ins, D-Bus policy, sudoers, and WirePlumber soft-volume..."
 install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-audio.service" /etc/systemd/system/tb300fu-audio.service
 install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-autorotate.service" /etc/systemd/system/tb300fu-autorotate.service
+install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-jackd.service" /etc/systemd/system/tb300fu-jackd.service
+install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-gps.service" /etc/systemd/system/tb300fu-gps.service
+install -Dm440 "$SRC_DIR/etc/sudoers.d/tb300fu-hardware" /etc/sudoers.d/tb300fu-hardware
 install -Dm644 "$SRC_DIR/etc/systemd/system/mtk-bt.service" /etc/systemd/system/mtk-bt.service
 install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-sleep-mode.service" /etc/systemd/system/tb300fu-sleep-mode.service
 install -Dm644 "$SRC_DIR/etc/systemd/system/bluetooth.service.d/type.conf" /etc/systemd/system/bluetooth.service.d/type.conf
@@ -54,6 +65,8 @@ install -Dm644 "$SRC_DIR/etc/systemd/user/wireplumber.service.d/tb300fu-camera.c
 install -Dm644 "$SRC_DIR/etc/udev/rules.d/99-tb300fu.rules" /etc/udev/rules.d/99-tb300fu.rules
 install -Dm644 "$SRC_DIR/etc/tmpfiles.d/tb300fu.conf" /etc/tmpfiles.d/tb300fu.conf
 install -Dm644 "$SRC_DIR/etc/libcamera/configuration.yaml" /etc/libcamera/configuration.yaml
+install -Dm644 "$SRC_DIR/libcamera-ipa/gc02m1.yaml" /usr/share/libcamera/ipa/simple/gc02m1.yaml
+install -Dm644 "$SRC_DIR/libcamera-ipa/sc501cs.yaml" /usr/share/libcamera/ipa/simple/sc501cs.yaml
 
 echo "==> Installing ALSA UCM2 profile (stereo speakers, headphones, internal mic)..."
 install -Dm644 "$SRC_DIR/alsa-ucm2/conf.d/mt6765-mt6357/lenovo-tb300fu.conf" /usr/share/alsa/ucm2/conf.d/mt6765-mt6357/lenovo-tb300fu.conf
@@ -86,7 +99,9 @@ install -Dm644 "$SRC_DIR/mpv/mpv.conf" "$TARGET_HOME/.config/mpv/mpv.conf"
 install -Dm644 "$SRC_DIR/chromium-flags.conf" "$TARGET_HOME/.config/chromium-flags.conf"
 install -Dm644 "$SRC_DIR/applications/rotate-screen.desktop" /usr/share/applications/rotate-screen.desktop
 install -Dm644 "$SRC_DIR/applications/play-video.desktop" /usr/share/applications/play-video.desktop
-cp -f /usr/share/applications/rotate-screen.desktop /usr/share/applications/play-video.desktop "$TARGET_HOME/.local/share/applications/"
+install -Dm644 "$SRC_DIR/applications/camarchy.desktop" /usr/share/applications/camarchy.desktop
+install -Dm644 "$SRC_DIR/applications/tb300fu-controls.desktop" /usr/share/applications/tb300fu-controls.desktop
+cp -f /usr/share/applications/rotate-screen.desktop /usr/share/applications/play-video.desktop /usr/share/applications/camarchy.desktop /usr/share/applications/tb300fu-controls.desktop "$TARGET_HOME/.local/share/applications/"
 id "$TARGET_USER" >/dev/null 2>&1 && chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME" || true
 
 # Silence Wi-Fi-only cellular/call watchers if installed
@@ -112,7 +127,7 @@ swapon /swapfile 2>/dev/null || true
 grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap defaults 0 0' >> /etc/fstab
 
 systemctl daemon-reload
-systemctl enable tb300fu-audio.service tb300fu-autorotate.service tb300fu-sleep-mode.service mtk-bt.service bluetooth.service power-profiles-daemon.service systemd-timesyncd.service
+systemctl enable tb300fu-audio.service tb300fu-autorotate.service tb300fu-jackd.service tb300fu-sleep-mode.service mtk-bt.service bluetooth.service power-profiles-daemon.service systemd-timesyncd.service
 update-desktop-database /usr/share/applications /root/.local/share/applications 2>/dev/null || true
 
 echo "==> TB300FU Omarchy setup complete! Reboot to apply all services."

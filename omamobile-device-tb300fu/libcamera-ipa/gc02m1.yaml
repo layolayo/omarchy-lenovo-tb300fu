@@ -4,7 +4,14 @@
 version: 1
 algorithms:
   - BlackLevel:
+      blackLevel: 4096
   - Awb:
+  - Ccm:
+      ccms:
+        - ct: 5500
+          ccm: [ 1.35, -0.25, -0.10,
+                -0.15,  1.30, -0.15,
+                -0.10, -0.25,  1.35 ]
   - Adjust:
   - Agc:
 ...

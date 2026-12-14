@@ -160,6 +160,53 @@ if "wiredHeadphones" not in text:
         text = text.replace(old_slider, new_slider, 1)
         changed = True
 
+if "autoBrightness" not in text:
+    hp_prop = "  property bool wiredHeadphones: false"
+    ab_prop = """  property bool wiredHeadphones: false
+  property bool autoBrightness: false
+
+  FileView {
+    id: qsAutoBrightFile
+    path: "/run/tb300fu-autobrightness"
+    watchChanges: true
+    printErrors: false
+    onLoaded: root.autoBrightness = (text().trim() === "1")
+    onLoadFailed: root.autoBrightness = false
+    onFileChanged: reload()
+  }"""
+    if hp_prop in text:
+        text = text.replace(hp_prop, ab_prop, 1)
+        changed = True
+
+    hp_btn_end = """                Quickshell.execDetached(["/usr/local/bin/toggle-headphones", root.wiredHeadphones ? "headphones" : "speakers"])
+              }
+            }"""
+    ab_btns = hp_btn_end + """
+
+            SheetButton {
+              width: parent.width
+              label: root.autoBrightness ? "󰃠  Auto-Brightness: On (tap to disable)" : "󰃞  Auto-Brightness: Off (tap to enable)"
+              primary: root.autoBrightness
+              foreground: root.foreground
+              onTapped: {
+                root.autoBrightness = !root.autoBrightness
+                Quickshell.execDetached(["/usr/local/bin/toggle-autobrightness", root.autoBrightness ? "on" : "off"])
+              }
+            }
+
+            SheetButton {
+              width: parent.width
+              label: "󰒓  Hardware Controls (Battery, CPU, USB OTG, GNSS)"
+              primary: false
+              foreground: root.foreground
+              onTapped: {
+                Quickshell.execDetached(["/usr/local/bin/tb300fu-controls"])
+              }
+            }"""
+    if hp_btn_end in text:
+        text = text.replace(hp_btn_end, ab_btns, 1)
+        changed = True
+
 if changed:
     p.write_text(text)
     print("Applied TB300FU QuickSettings.qml layout patch")

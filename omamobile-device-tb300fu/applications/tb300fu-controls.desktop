@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Hardware Controls
+Comment=Control battery charge limits, CPU power profiles, sensors, USB OTG, audio jack, and GNSS
+Exec=/usr/local/bin/tb300fu-controls
+Icon=preferences-system-symbolic
+Terminal=false
+Type=Application
+Categories=Settings;System;HardwareSettings;
+StartupNotify=true

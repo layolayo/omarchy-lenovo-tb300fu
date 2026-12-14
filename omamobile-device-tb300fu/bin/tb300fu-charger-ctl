@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""
+TB300FU Battery & Charger Control Utility (bq256xx-charger + mt6357-battery).
+
+Supports:
+  tb300fu-charger-ctl status                -> JSON telemetry & current limits
+  tb300fu-charger-ctl set-limit <80|90|100> -> set battery health voltage cap
+  tb300fu-charger-ctl set-current <mA>      -> set charge & input current limit (500..2000 mA)
+"""
+
+import json
+import sys
+from pathlib import Path
+
+CHG_DIR = Path("/sys/class/power_supply/bq256xx-charger")
+BAT_DIR = Path("/sys/class/power_supply/mt6357-battery")
+
+# Mapped from TB300FU OCV table in mt6761-lenovo-tb300fu.dts
+LIMIT_TO_UV = {
+    80: 4112000,
+    90: 4224000,
+    100: 4400000,
+}
+
+
+def read_str(path: Path, default: str = "") -> str:
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return default
+
+
+def read_int(path: Path, default: int = 0) -> int:
+    try:
+        return int(path.read_text().strip())
+    except (OSError, ValueError):
+        return default
+
+
+def uv_to_limit_pct(uv: int) -> int:
+    if uv <= 4140000:
+        return 80
+    if uv <= 4280000:
+        return 90
+    return 100
+
+
+def get_status() -> dict:
+    cv_uv = read_int(CHG_DIR / "constant_charge_voltage", 4400000)
+    cc_ua = read_int(CHG_DIR / "constant_charge_current", 1980000)
+    in_ua = read_int(CHG_DIR / "input_current_limit", 2000000)
+    return {
+        "capacity_pct": read_int(BAT_DIR / "capacity", -1),
+        "battery_status": read_str(BAT_DIR / "status", "Unknown"),
+        "voltage_mv": read_int(BAT_DIR / "voltage_now", 0) // 1000,
+        "current_ma": read_int(BAT_DIR / "current_now", 0) // 1000,
+        "temp_c": round(read_int(BAT_DIR / "temp", 0) / 10.0, 1),
+        "charger_online": read_int(CHG_DIR / "online", 0) == 1,
+        "charger_status": read_str(CHG_DIR / "status", "Unknown"),
+        "charge_type": read_str(CHG_DIR / "charge_type", "Unknown"),
+        "usb_type": read_str(CHG_DIR / "usb_type", "Unknown"),
+        "charge_voltage_uv": cv_uv,
+        "charge_limit_pct": uv_to_limit_pct(cv_uv),
+        "charge_current_ma": cc_ua // 1000,
+        "input_current_ma": in_ua // 1000,
+    }
+
+
+def set_limit(pct: int) -> int:
+    if pct not in LIMIT_TO_UV:
+        print(f"Unsupported charge limit: {pct}% (choose 80, 90, or 100)", file=sys.stderr)
+        return 1
+    uv = LIMIT_TO_UV[pct]
+    try:
+        (CHG_DIR / "constant_charge_voltage").write_text(f"{uv}\n")
+        return 0
+    except OSError as e:
+        print(f"Failed to set charge voltage limit: {e}", file=sys.stderr)
+        return 1
+
+
+def set_current(ma: int) -> int:
+    ma = max(300, min(2000, ma))
+    ua = ma * 1000
+    try:
+        (CHG_DIR / "constant_charge_current").write_text(f"{ua}\n")
+        (CHG_DIR / "input_current_limit").write_text(f"{max(500000, ua)}\n")
+        return 0
+    except OSError as e:
+        print(f"Failed to set charge current limit: {e}", file=sys.stderr)
+        return 1
+
+
+def main() -> int:
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if cmd == "status":
+        print(json.dumps(get_status()))
+        return 0
+    if cmd == "set-limit" and len(sys.argv) > 2:
+        return set_limit(int(sys.argv[2]))
+    if cmd == "set-current" and len(sys.argv) > 2:
+        return set_current(int(sys.argv[2]))
+    print("Usage: tb300fu-charger-ctl <status|set-limit <80|90|100>|set-current <mA>>", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

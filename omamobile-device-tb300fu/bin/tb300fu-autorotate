@@ -1,147 +1,379 @@
 #!/usr/bin/env python3
-import ctypes, fcntl, json, os, struct, subprocess, threading, time
-import dbus, dbus.service, dbus.mainloop.glib
+"""
+TB300FU Sensor Hub & Auto-Rotate / Auto-Brightness Daemon.
+
+Publishes net.hadess.SensorProxy over the system D-Bus with:
+  - 3-axis accelerometer (mCube MC3416 via kernel IIO or raw I2C-1 0x4c fallback)
+  - Ambient light & proximity sensor (Sensortek STK3311A via kernel IIO or raw I2C-6 0x48 fallback)
+  - Automatic Hyprland screen + touch rotation (respecting rotation-lock)
+  - Smooth hysteresis-filtered automatic backlight brightness (/sys/class/backlight/sgm37604a)
+"""
+
+import ctypes
+import fcntl
+import glob
+import json
+import math
+import os
+import struct
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import dbus
+import dbus.mainloop.glib
+import dbus.service
 from gi.repository import GLib
 
 I2C_RDWR = 0x0707
 I2C_M_RD = 0x0001
-ADDR = 0x4c
-LOCK_FILE = '/home/matthew/.local/state/omamobile/rotation-lock'
-IFACE = 'net.hadess.SensorProxy'
-TRANSFORM_TO_ORIENT = {0: 'normal', 3: 'right-up', 2: 'bottom-up', 1: 'left-up'}
+MC3416_ADDR = 0x4C
+STK3311_ADDR = 0x48
+
+LOCK_FILE = Path("/home/matthew/.local/state/omamobile/rotation-lock")
+AUTOBRIGHT_STATE = Path("/home/matthew/.local/state/omamobile/autobrightness")
+AUTOBRIGHT_RUN = Path("/run/tb300fu-autobrightness")
+BACKLIGHT_DIR = Path("/sys/class/backlight/sgm37604a")
+
+IFACE = "net.hadess.SensorProxy"
+TRANSFORM_TO_ORIENT = {0: "normal", 3: "right-up", 2: "bottom-up", 1: "left-up"}
+
 
 class i2c_msg(ctypes.Structure):
-    _fields_ = [('addr', ctypes.c_uint16), ('flags', ctypes.c_uint16),
-                ('len', ctypes.c_uint16), ('buf', ctypes.POINTER(ctypes.c_uint8))]
+    _fields_ = [
+        ("addr", ctypes.c_uint16),
+        ("flags", ctypes.c_uint16),
+        ("len", ctypes.c_uint16),
+        ("buf", ctypes.POINTER(ctypes.c_uint8)),
+    ]
+
 
 class i2c_rdwr_ioctl_data(ctypes.Structure):
-    _fields_ = [('msgs', ctypes.POINTER(i2c_msg)), ('nmsgs', ctypes.c_uint32)]
+    _fields_ = [
+        ("msgs", ctypes.POINTER(i2c_msg)),
+        ("nmsgs", ctypes.c_uint32),
+    ]
 
-def rreg(fd, reg, n=1):
+
+def i2c_rreg(fd: int, addr: int, reg: int, n: int = 1) -> bytes:
     wbuf = (ctypes.c_uint8 * 1)(reg)
     rbuf = (ctypes.c_uint8 * n)()
-    msgs = (i2c_msg * 2)(i2c_msg(ADDR, 0, 1, wbuf), i2c_msg(ADDR, I2C_M_RD, n, rbuf))
+    msgs = (i2c_msg * 2)(i2c_msg(addr, 0, 1, wbuf), i2c_msg(addr, I2C_M_RD, n, rbuf))
     fcntl.ioctl(fd, I2C_RDWR, i2c_rdwr_ioctl_data(msgs, 2))
     return bytes(rbuf)
 
-def wreg(fd, reg, val):
+
+def i2c_wreg(fd: int, addr: int, reg: int, val: int) -> None:
     wbuf = (ctypes.c_uint8 * 2)(reg, val)
-    msgs = (i2c_msg * 1)(i2c_msg(ADDR, 0, 2, wbuf))
+    msgs = (i2c_msg * 1)(i2c_msg(addr, 0, 2, wbuf))
     fcntl.ioctl(fd, I2C_RDWR, i2c_rdwr_ioctl_data(msgs, 1))
+
+
+def find_iio_device(required_file: str) -> Path | None:
+    for dev in sorted(glob.glob("/sys/bus/iio/devices/iio:device*")):
+        p = Path(dev)
+        if (p / required_file).exists():
+            return p
+    return None
+
+
+class AccelReader:
+    """Reads 16-bit signed X/Y/Z from kernel IIO (mc3416) or falls back to I2C-1 0x4c."""
+
+    def __init__(self):
+        self.iio_dev = find_iio_device("in_accel_x_raw")
+        self.fd = None
+        if self.iio_dev is None:
+            try:
+                self.fd = os.open("/dev/i2c-1", os.O_RDWR)
+                i2c_wreg(self.fd, MC3416_ADDR, 0x07, 0x00)
+                i2c_wreg(self.fd, MC3416_ADDR, 0x20, 0x09)
+                i2c_wreg(self.fd, MC3416_ADDR, 0x07, 0x01)
+                time.sleep(0.05)
+            except OSError:
+                self.fd = None
+
+    def available(self) -> bool:
+        return self.iio_dev is not None or self.fd is not None
+
+    def read_xyz(self) -> tuple[int, int, int] | None:
+        if self.iio_dev is not None:
+            try:
+                x = int((self.iio_dev / "in_accel_x_raw").read_text().strip())
+                y = int((self.iio_dev / "in_accel_y_raw").read_text().strip())
+                z = int((self.iio_dev / "in_accel_z_raw").read_text().strip())
+                return x, y, z
+            except Exception:
+                return None
+        if self.fd is not None:
+            try:
+                return struct.unpack("<hhh", i2c_rreg(self.fd, MC3416_ADDR, 0x0D, 6))
+            except Exception:
+                return None
+        return None
+
+
+class AlsPsReader:
+    """Reads lux & proximity from kernel IIO (stk3310) or falls back to I2C-6 0x48."""
+
+    def __init__(self):
+        self.iio_dev = find_iio_device("in_illuminance_raw")
+        self.fd = None
+        self.scale = 1.0
+        if self.iio_dev is not None:
+            try:
+                sf = self.iio_dev / "in_illuminance_scale"
+                if sf.exists():
+                    self.scale = float(sf.read_text().strip())
+            except Exception:
+                self.scale = 1.0
+        else:
+            try:
+                self.fd = os.open("/dev/i2c-6", os.O_RDWR)
+                # Enable ALS (bit 1) + PS (bit 0) in STK3311 STATE register 0x00
+                i2c_wreg(self.fd, STK3311_ADDR, 0x00, 0x03)
+                time.sleep(0.05)
+            except OSError:
+                self.fd = None
+
+    def available(self) -> bool:
+        return self.iio_dev is not None or self.fd is not None
+
+    def read_lux_prox(self) -> tuple[float | None, bool]:
+        if self.iio_dev is not None:
+            try:
+                raw_als = int((self.iio_dev / "in_illuminance_raw").read_text().strip())
+                lux = max(0.0, raw_als * self.scale)
+                prox_near = False
+                pf = self.iio_dev / "in_proximity_raw"
+                if pf.exists():
+                    prox_near = int(pf.read_text().strip()) > 500
+                return lux, prox_near
+            except Exception:
+                return None, False
+        if self.fd is not None:
+            try:
+                als_raw = struct.unpack(">H", i2c_rreg(self.fd, STK3311_ADDR, 0x13, 2))[0]
+                ps_raw = struct.unpack(">H", i2c_rreg(self.fd, STK3311_ADDR, 0x11, 2))[0]
+                return float(als_raw), ps_raw > 500
+            except Exception:
+                return None, False
+        return None, False
+
+
+def lux_to_brightness(lux: float, max_brightness: int = 4095) -> int:
+    """Map ambient lux logarithmically to a comfortable backlight level."""
+    min_b = max(120, int(max_brightness * 0.04))
+    if lux <= 1.0:
+        return min_b
+    # log10(1..2000 lux) -> 0.0..1.0
+    norm = min(1.0, max(0.0, math.log10(lux) / 3.3))
+    val = int(min_b + norm * (max_brightness - min_b))
+    return max(min_b, min(max_brightness, val))
+
+
+def is_autobrightness_enabled() -> bool:
+    for p in (AUTOBRIGHT_RUN, AUTOBRIGHT_STATE):
+        try:
+            if p.exists():
+                return p.read_text().strip() == "1"
+        except Exception:
+            pass
+    return False
+
 
 def hypr_env():
     env = os.environ.copy()
-    env['XDG_RUNTIME_DIR'] = '/run/user/1001'
-    hypr_dir = '/run/user/1001/hypr'
+    env["XDG_RUNTIME_DIR"] = "/run/user/1001"
+    hypr_dir = "/run/user/1001/hypr"
     if os.path.isdir(hypr_dir):
-        sigs = sorted(os.listdir(hypr_dir), key=lambda d: os.path.getmtime(os.path.join(hypr_dir, d)), reverse=True)
+        sigs = sorted(
+            os.listdir(hypr_dir),
+            key=lambda d: os.path.getmtime(os.path.join(hypr_dir, d)),
+            reverse=True,
+        )
         if sigs:
-            env['HYPRLAND_INSTANCE_SIGNATURE'] = sigs[0]
+            env["HYPRLAND_INSTANCE_SIGNATURE"] = sigs[0]
     return env
 
-def get_cur_transform():
+
+def get_cur_transform() -> int:
     try:
-        out = subprocess.check_output(['hyprctl', '-j', 'monitors'], env=hypr_env(), stderr=subprocess.DEVNULL, timeout=2)
-        return int(json.loads(out)[0].get('transform', 0))
+        out = subprocess.check_output(
+            ["hyprctl", "-j", "monitors"], env=hypr_env(), stderr=subprocess.DEVNULL, timeout=2
+        )
+        return int(json.loads(out)[0].get("transform", 0))
     except Exception:
         return 0
 
-def apply_transform(t):
-    with open('/home/matthew/.config/hypr/monitors.lua', 'w') as f:
+
+def apply_transform(t: int) -> None:
+    with open("/home/matthew/.config/hypr/monitors.lua", "w") as f:
         f.write(f'hl.monitor({{ output = "DSI-1", mode = "800x1280@60", position = "0x0", scale = 1, transform = {t} }})\n')
         f.write('hl.env("GDK_SCALE", "1")\n')
-    with open('/home/matthew/.config/hypr/input.lua', 'w') as f:
-        f.write(f'hl.config({{\n  input = {{\n    touchdevice = {{\n      output = "DSI-1",\n      transform = {t},\n    }},\n  }},\n}})\n')
-    subprocess.run(['hyprctl', 'reload'], env=hypr_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+    with open("/home/matthew/.config/hypr/input.lua", "w") as f:
+        f.write(
+            f'hl.config({{\n  input = {{\n    touchdevice = {{\n      output = "DSI-1",\n      transform = {t},\n    }},\n  }},\n}})\n'
+        )
+    subprocess.run(
+        ["hyprctl", "reload"], env=hypr_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3
+    )
+
 
 class SensorProxy(dbus.service.Object):
-    def __init__(self, bus):
-        super().__init__(bus, '/net/hadess/SensorProxy')
-        self.orientation = TRANSFORM_TO_ORIENT.get(get_cur_transform(), 'normal')
+    def __init__(self, bus, has_accel: bool, has_als: bool):
+        super().__init__(bus, "/net/hadess/SensorProxy")
+        self.has_accel = has_accel
+        self.has_als = has_als
+        self.orientation = TRANSFORM_TO_ORIENT.get(get_cur_transform(), "normal")
+        self.light_level = 0.0
+        self.proximity_near = False
 
     @dbus.service.method(IFACE)
-    def ClaimAccelerometer(self): pass
+    def ClaimAccelerometer(self):
+        pass
 
     @dbus.service.method(IFACE)
-    def ReleaseAccelerometer(self): pass
+    def ReleaseAccelerometer(self):
+        pass
 
-    @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature='ss', out_signature='v')
+    @dbus.service.method(IFACE)
+    def ClaimLight(self):
+        pass
+
+    @dbus.service.method(IFACE)
+    def ReleaseLight(self):
+        pass
+
+    @dbus.service.method(IFACE)
+    def ClaimProximity(self):
+        pass
+
+    @dbus.service.method(IFACE)
+    def ReleaseProximity(self):
+        pass
+
+    @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="ss", out_signature="v")
     def Get(self, iface, prop):
         return self.GetAll(iface)[prop]
 
-    @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature='s', out_signature='a{sv}')
+    @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="s", out_signature="a{sv}")
     def GetAll(self, iface):
         return {
-            'HasAccelerometer': dbus.Boolean(True),
-            'AccelerometerOrientation': dbus.String(self.orientation),
-            'HasAmbientLight': dbus.Boolean(False),
-            'HasProximity': dbus.Boolean(False),
+            "HasAccelerometer": dbus.Boolean(self.has_accel),
+            "AccelerometerOrientation": dbus.String(self.orientation),
+            "HasAmbientLight": dbus.Boolean(self.has_als),
+            "LightLevelUnit": dbus.String("lux"),
+            "LightLevel": dbus.Double(self.light_level),
+            "HasProximity": dbus.Boolean(self.has_als),
+            "ProximityNear": dbus.Boolean(self.proximity_near),
         }
 
-    @dbus.service.signal(dbus.PROPERTIES_IFACE, signature='sa{sv}as')
-    def PropertiesChanged(self, iface, changed, invalidated): pass
+    @dbus.service.signal(dbus.PROPERTIES_IFACE, signature="sa{sv}as")
+    def PropertiesChanged(self, iface, changed, invalidated):
+        pass
 
-    def set_orientation(self, orient):
+    def set_orientation(self, orient: str):
         if orient != self.orientation:
             self.orientation = orient
-            self.PropertiesChanged(IFACE, {'AccelerometerOrientation': dbus.String(orient)}, [])
+            self.PropertiesChanged(IFACE, {"AccelerometerOrientation": dbus.String(orient)}, [])
 
-def poll_loop(proxy):
-    fd = os.open('/dev/i2c-1', os.O_RDWR)
-    wreg(fd, 0x07, 0x00)
-    wreg(fd, 0x20, 0x09)
-    wreg(fd, 0x07, 0x01)
-    time.sleep(0.1)
+    def set_als_ps(self, lux: float, prox_near: bool):
+        changed = {}
+        if abs(lux - self.light_level) >= 1.0:
+            self.light_level = lux
+            changed["LightLevel"] = dbus.Double(lux)
+        if prox_near != self.proximity_near:
+            self.proximity_near = prox_near
+            changed["ProximityNear"] = dbus.Boolean(prox_near)
+        if changed:
+            self.PropertiesChanged(IFACE, changed, [])
+
+
+def poll_loop(proxy: SensorProxy, accel: AccelReader, alsps: AlsPsReader):
     cur = get_cur_transform()
     cand = None
     streak = 0
+    smoothed_lux = None
+    last_set_b = None
+    max_b = 4095
+    try:
+        max_b = int((BACKLIGHT_DIR / "max_brightness").read_text().strip())
+    except Exception:
+        pass
+    tick = 0
+
     while True:
         time.sleep(0.35)
-        if os.path.exists(LOCK_FILE):
-            cand = None
-            streak = 0
-            continue
-        try:
-            x, y, z = struct.unpack('<hhh', rreg(fd, 0x0d, 6))
-        except Exception:
-            continue
-        if abs(z) > 12800:
-            cand = None
-            streak = 0
-            continue
-        ax, ay = abs(x), abs(y)
-        target = None
-        if ay > 10500 and ay > ax * 1.4:
-            target = 0 if y > 0 else 2
-        elif ax > 10500 and ax > ay * 1.4:
-            target = 3 if x > 0 else 1
-        if target is None:
-            cand = None
-            streak = 0
-            continue
-        if target == cand:
-            streak += 1
+        tick += 1
+
+        # 1. Accelerometer -> auto-rotation
+        if accel.available() and not LOCK_FILE.exists():
+            xyz = accel.read_xyz()
+            if xyz is not None:
+                x, y, z = xyz
+                if abs(z) <= 12800:
+                    ax, ay = abs(x), abs(y)
+                    target = None
+                    if ay > 10500 and ay > ax * 1.4:
+                        target = 0 if y > 0 else 2
+                    elif ax > 10500 and ax > ay * 1.4:
+                        target = 3 if x > 0 else 1
+                    if target is not None:
+                        if target == cand:
+                            streak += 1
+                        else:
+                            cand = target
+                            streak = 1
+                        if streak >= 2 and target != cur:
+                            live = get_cur_transform()
+                            if live is not None and target != live:
+                                apply_transform(target)
+                                cur = target
+                                GLib.idle_add(proxy.set_orientation, TRANSFORM_TO_ORIENT.get(target, "normal"))
+                            elif live is not None:
+                                cur = live
+                            streak = 0
+                    else:
+                        cand = None
+                        streak = 0
+                else:
+                    cand = None
+                    streak = 0
         else:
-            cand = target
-            streak = 1
-        if streak >= 2 and target != cur:
-            live = get_cur_transform()
-            if live is not None and target != live:
-                apply_transform(target)
-                cur = target
-                GLib.idle_add(proxy.set_orientation, TRANSFORM_TO_ORIENT.get(target, 'normal'))
-            elif live is not None:
-                cur = live
+            cand = None
             streak = 0
+
+        # 2. Ambient Light & Proximity (every ~1.05 s)
+        if alsps.available() and tick % 3 == 0:
+            lux, prox_near = alsps.read_lux_prox()
+            if lux is not None:
+                smoothed_lux = lux if smoothed_lux is None else (0.35 * lux + 0.65 * smoothed_lux)
+                GLib.idle_add(proxy.set_als_ps, round(smoothed_lux, 1), prox_near)
+                if is_autobrightness_enabled() and (BACKLIGHT_DIR / "brightness").exists():
+                    target_b = lux_to_brightness(smoothed_lux, max_b)
+                    try:
+                        cur_b = int((BACKLIGHT_DIR / "brightness").read_text().strip())
+                        # Apply only if change > 5% to avoid flicker
+                        if last_set_b is None or abs(target_b - cur_b) > max(80, int(max_b * 0.05)):
+                            (BACKLIGHT_DIR / "brightness").write_text(f"{target_b}\n")
+                            last_set_b = target_b
+                    except Exception:
+                        pass
+
 
 def main():
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus = dbus.SystemBus()
-    name = dbus.service.BusName(IFACE, bus)
-    proxy = SensorProxy(bus)
-    t = threading.Thread(target=poll_loop, args=(proxy,), daemon=True)
+    _name = dbus.service.BusName(IFACE, bus)
+    accel = AccelReader()
+    alsps = AlsPsReader()
+    proxy = SensorProxy(bus, accel.available(), alsps.available())
+    t = threading.Thread(target=poll_loop, args=(proxy, accel, alsps), daemon=True)
     t.start()
     GLib.MainLoop().run()
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     main()

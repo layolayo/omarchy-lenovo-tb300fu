@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""
+TB300FU MediaTek CONSYS GNSS (/dev/stpgps) -> gpsd PTY Bridge.
+
+Opens /dev/stpgps (powering on the MT6631 GNSS receiver), exposes a PTY at
+/run/tb300fu-gps-nmea, attaches it to gpsd, and forwards NMEA sentences
+bidirectionally. Closing /dev/stpgps on exit powers down the GNSS radio.
+"""
+
+import os
+import pty
+import select
+import signal
+import subprocess
+import sys
+import termios
+import time
+from pathlib import Path
+
+GPS_DEV = "/dev/stpgps"
+LINK_PATH = Path("/run/tb300fu-gps-nmea")
+RUNNING = True
+
+
+def handle_sig(_signum, _frame):
+    global RUNNING
+    RUNNING = False
+
+
+def main() -> int:
+    signal.signal(signal.SIGTERM, handle_sig)
+    signal.signal(signal.SIGINT, handle_sig)
+
+    if not os.path.exists(GPS_DEV):
+        print(f"GNSS device {GPS_DEV} not present", file=sys.stderr)
+        return 1
+
+    master_fd, slave_fd = pty.openpty()
+    slave_name = os.ttyname(slave_fd)
+
+    # Put PTY in raw mode so NMEA lines pass unmodified
+    attrs = termios.tcgetattr(slave_fd)
+    attrs[3] &= ~(termios.ECHO | termios.ICANON | termios.ISIG)
+    termios.tcsetattr(slave_fd, termios.TCSANOW, attrs)
+    os.chmod(slave_name, 0o660)
+
+    try:
+        if LINK_PATH.exists() or LINK_PATH.is_symlink():
+            LINK_PATH.unlink()
+        LINK_PATH.symlink_to(slave_name)
+    except OSError as e:
+        print(f"Failed to create {LINK_PATH}: {e}", file=sys.stderr)
+
+    try:
+        gps_fd = os.open(GPS_DEV, os.O_RDWR | os.O_NONBLOCK)
+    except OSError as e:
+        print(f"Failed to open {GPS_DEV}: {e}", file=sys.stderr)
+        os.close(master_fd)
+        os.close(slave_fd)
+        return 1
+
+    # Ensure gpsd is listening and attach the NMEA PTY
+    subprocess.run(["systemctl", "start", "gpsd.socket"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["gpsdctl", "add", str(LINK_PATH)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    try:
+        while RUNNING:
+            rlist, _, _ = select.select([gps_fd, master_fd], [], [], 1.0)
+            if gps_fd in rlist:
+                try:
+                    data = os.read(gps_fd, 1024)
+                    if data:
+                        os.write(master_fd, data)
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    time.sleep(0.2)
+            if master_fd in rlist:
+                try:
+                    cmd = os.read(master_fd, 512)
+                    if cmd:
+                        os.write(gps_fd, cmd)
+                except OSError:
+                    pass
+    finally:
+        subprocess.run(["gpsdctl", "remove", str(LINK_PATH)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os.close(gps_fd)
+        os.close(master_fd)
+        os.close(slave_fd)
+        try:
+            LINK_PATH.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Camarchy
+Comment=Camera viewfinder with Zoom, Focus, Exposure, and Gain controls
+Exec=/usr/local/bin/camarchy
+Icon=camera-photo
+Terminal=false
+Type=Application
+Categories=AudioVideo;Video;Photography;

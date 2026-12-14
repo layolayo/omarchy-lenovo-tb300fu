@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+"""
+TB300FU Hardware Controls — Touch-friendly GTK4 + Libadwaita Control Centre
+for Lenovo Tab M8 4th Gen (TB300FU).
+
+Exposes live telemetry and controls for:
+  - Battery & Charger (bq256xx-charger charge voltage cap & current limit)
+  - CPU & Power Profiles (powersave / schedutil / performance)
+  - Display & Sensors (backlight, STK3311 auto-brightness & lux, MC3416 auto-rotate)
+  - USB Type-C & OTG Host Mode (RT1711H role & orientation)
+  - Audio & 3.5 mm Jack Detection (auto-switch + manual Speakers / Headphones)
+  - GPS / GNSS (/dev/stpgps + gpsd)
+  - Cameras (launches Camarchy)
+"""
+
+import glob
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+os.environ.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
+os.environ.setdefault("GALLIUM_DRIVER", "llvmpipe")
+
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gio, GLib, Gtk
+
+ROT_LOCK = Path.home() / ".local/state/omamobile/rotation-lock"
+AUTOBRIGHT_RUN = Path("/run/tb300fu-autobrightness")
+AUTOBRIGHT_STATE = Path.home() / ".local/state/omamobile/autobrightness"
+HEADPHONE_FLAG = Path("/run/tb300fu-headphones")
+JACK_MANUAL_FLAG = Path("/run/tb300fu-jack-manual")
+BACKLIGHT_DIR = Path("/sys/class/backlight/sgm37604a")
+
+
+def run_json(cmd: list[str], default: dict) -> dict:
+    try:
+        out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=2)
+        return json.loads(out)
+    except Exception:
+        return default
+
+
+def run_priv(cmd: list[str]) -> None:
+    full = cmd if os.geteuid() == 0 else ["sudo", "-n"] + cmd
+    subprocess.Popen(full, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def read_iio_sensors() -> tuple[str, str]:
+    lux_str = "Unavailable"
+    accel_str = "Unavailable"
+    for dev in sorted(glob.glob("/sys/bus/iio/devices/iio:device*")):
+        p = Path(dev)
+        if (p / "in_illuminance_raw").exists():
+            try:
+                raw = int((p / "in_illuminance_raw").read_text().strip())
+                scale = float((p / "in_illuminance_scale").read_text().strip()) if (p / "in_illuminance_scale").exists() else 1.0
+                prox = int((p / "in_proximity_raw").read_text().strip()) if (p / "in_proximity_raw").exists() else 0
+                lux_str = f"{raw * scale:.0f} lux  •  Proximity: {'Near' if prox > 500 else 'Far'}"
+            except Exception:
+                pass
+        if (p / "in_accel_x_raw").exists():
+            try:
+                x = int((p / "in_accel_x_raw").read_text().strip())
+                y = int((p / "in_accel_y_raw").read_text().strip())
+                z = int((p / "in_accel_z_raw").read_text().strip())
+                accel_str = f"X: {x}   Y: {y}   Z: {z}"
+            except Exception:
+                pass
+    return lux_str, accel_str
+
+
+class HardwareControlsWindow(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Hardware Controls")
+        self.set_default_size(800, 1100)
+        self._updating = False
+        self._build_ui()
+        self._refresh()
+        GLib.timeout_add(2000, self._refresh)
+
+    def _build_ui(self):
+        toolbar_view = Adw.ToolbarView()
+        self.set_content(toolbar_view)
+
+        header = Adw.HeaderBar()
+        cam_btn = Gtk.Button(label="Open Camarchy")
+        cam_btn.connect("clicked", lambda _b: subprocess.Popen(["/usr/local/bin/camarchy"]))
+        header.pack_end(cam_btn)
+        toolbar_view.add_top_bar(header)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        toolbar_view.set_content(scroll)
+
+        page = Adw.PreferencesPage()
+        scroll.set_child(page)
+
+        # 1. Battery & Charger
+        bat_group = Adw.PreferencesGroup(title="Battery & Charger", description="MT6357 Fuel Gauge & BQ25601 Charger")
+        page.add(bat_group)
+
+        self.bat_telemetry_row = Adw.ActionRow(title="Battery Telemetry", subtitle="Loading...")
+        bat_group.add(self.bat_telemetry_row)
+
+        self.chg_telemetry_row = Adw.ActionRow(title="Charger Status", subtitle="Loading...")
+        bat_group.add(self.chg_telemetry_row)
+
+        self.limit_row = Adw.ActionRow(title="Battery Health Charge Limit", subtitle="Cap maximum charge voltage to extend battery lifespan")
+        limit_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        self.limit_btns = {}
+        for pct in (80, 90, 100):
+            b = Gtk.ToggleButton(label=f"{pct}%")
+            b.connect("toggled", self._on_limit_toggled, pct)
+            limit_box.append(b)
+            self.limit_btns[pct] = b
+        self.limit_row.add_suffix(limit_box)
+        bat_group.add(self.limit_row)
+
+        self.curr_row = Adw.ActionRow(title="Charge Current Limit", subtitle="Maximum charging & USB input current")
+        curr_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        self.curr_btns = {}
+        for ma in (500, 1000, 1500, 2000):
+            b = Gtk.ToggleButton(label=f"{ma} mA")
+            b.connect("toggled", self._on_curr_toggled, ma)
+            curr_box.append(b)
+            self.curr_btns[ma] = b
+        self.curr_row.add_suffix(curr_box)
+        bat_group.add(self.curr_row)
+
+        # 2. CPU & Power Profiles
+        cpu_group = Adw.PreferencesGroup(title="CPU & Power Profile", description="Quad-core Cortex-A53 frequency governor")
+        page.add(cpu_group)
+
+        self.cpu_status_row = Adw.ActionRow(title="CPU Frequencies", subtitle="Loading...")
+        cpu_group.add(self.cpu_status_row)
+
+        prof_row = Adw.ActionRow(title="Power Profile", subtitle="Switch between Power Saver, Balanced, and Performance")
+        prof_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        self.prof_btns = {}
+        for key, label in (("power-saver", "Power Saver"), ("balanced", "Balanced"), ("performance", "Performance")):
+            b = Gtk.ToggleButton(label=label)
+            b.connect("toggled", self._on_profile_toggled, key)
+            prof_box.append(b)
+            self.prof_btns[key] = b
+        prof_row.add_suffix(prof_box)
+        cpu_group.add(prof_row)
+
+        # 3. Display & Sensors
+        disp_group = Adw.PreferencesGroup(title="Display & Sensors", description="SGM37604A Backlight, STK3311 Ambient Light, MC3416 Accelerometer")
+        page.add(disp_group)
+
+        self.autobright_row = Adw.SwitchRow(title="Auto-Brightness", subtitle="Adjust screen backlight automatically from ambient light sensor")
+        self.autobright_row.connect("notify::active", self._on_autobright_toggled)
+        disp_group.add(self.autobright_row)
+
+        self.als_row = Adw.ActionRow(title="Ambient Light & Proximity", subtitle="Reading...")
+        disp_group.add(self.als_row)
+
+        self.autorot_row = Adw.SwitchRow(title="Auto-Rotation", subtitle="Rotate display & touch automatically from 3-axis accelerometer")
+        self.autorot_row.connect("notify::active", self._on_autorot_toggled)
+        disp_group.add(self.autorot_row)
+
+        self.accel_row = Adw.ActionRow(title="Accelerometer (MC3416)", subtitle="Reading...")
+        disp_group.add(self.accel_row)
+
+        # 4. USB Type-C & OTG
+        usb_group = Adw.PreferencesGroup(title="USB Type-C & OTG", description="Richtek RT1711H Type-C Controller & Dual-Role MUSB")
+        page.add(usb_group)
+
+        self.usb_status_row = Adw.ActionRow(title="Type-C Port Status", subtitle="Loading...")
+        usb_group.add(self.usb_status_row)
+
+        usb_role_row = Adw.ActionRow(title="USB Role Override", subtitle="Switch between USB Device (PC/RNDIS) and USB OTG Host")
+        usb_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        self.usb_btns = {}
+        for key, label in (("device", "Device"), ("host", "OTG Host"), ("none", "Auto")):
+            b = Gtk.Button(label=label)
+            b.connect("clicked", lambda _b, r=key: (run_priv(["/usr/local/bin/tb300fu-usb-role", "set", r]), GLib.timeout_add(400, self._refresh)))
+            usb_box.append(b)
+            self.usb_btns[key] = b
+        usb_role_row.add_suffix(usb_box)
+        usb_group.add(usb_role_row)
+
+        # 5. Audio & 3.5 mm Jack
+        aud_group = Adw.PreferencesGroup(title="Audio & 3.5 mm Jack", description="Dual AW87390 Stereo Speakers & MT6357 Headphone Output")
+        page.add(aud_group)
+
+        self.jack_auto_row = Adw.SwitchRow(title="Automatic 3.5 mm Jack Switching", subtitle="Switch between speakers and headphones on plug/unplug")
+        self.jack_auto_row.connect("notify::active", self._on_jack_auto_toggled)
+        aud_group.add(self.jack_auto_row)
+
+        aud_route_row = Adw.ActionRow(title="Audio Output Route", subtitle="Manual speaker / wired headphone override")
+        aud_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        spk_btn = Gtk.Button(label="Speakers")
+        spk_btn.connect("clicked", lambda _b: (run_priv(["/usr/local/bin/toggle-headphones", "speakers"]), GLib.timeout_add(300, self._refresh)))
+        hp_btn = Gtk.Button(label="3.5 mm Headphones")
+        hp_btn.connect("clicked", lambda _b: (run_priv(["/usr/local/bin/toggle-headphones", "headphones"]), GLib.timeout_add(300, self._refresh)))
+        aud_box.append(spk_btn)
+        aud_box.append(hp_btn)
+        aud_route_row.add_suffix(aud_box)
+        self.aud_route_row = aud_route_row
+        aud_group.add(aud_route_row)
+
+        # 6. GPS / GNSS
+        gps_group = Adw.PreferencesGroup(title="GPS / GNSS Location", description="MediaTek MT6631 CONSYS Receiver (/dev/stpgps -> gpsd)")
+        page.add(gps_group)
+
+        self.gps_row = Adw.SwitchRow(title="Enable GNSS Receiver", subtitle="Checking...")
+        self.gps_row.connect("notify::active", self._on_gps_toggled)
+        gps_group.add(self.gps_row)
+
+    def _refresh(self):
+        self._updating = True
+        try:
+            # Battery & Charger
+            chg = run_json(["/usr/local/bin/tb300fu-charger-ctl", "status"], {})
+            if chg:
+                self.bat_telemetry_row.set_subtitle(
+                    f"{chg.get('capacity_pct', '?')}% ({chg.get('battery_status', '?')})  •  "
+                    f"{chg.get('voltage_mv', 0) / 1000:.2f} V  •  "
+                    f"{chg.get('current_ma', 0)} mA  •  {chg.get('temp_c', 0):.1f} °C"
+                )
+                self.chg_telemetry_row.set_subtitle(
+                    f"{chg.get('charger_status', '?')} ({chg.get('charge_type', '?')})  •  "
+                    f"Limit: {chg.get('charge_limit_pct', 100)}%  •  Max {chg.get('charge_current_ma', 0)} mA"
+                )
+                cur_lim = chg.get("charge_limit_pct", 100)
+                for pct, btn in self.limit_btns.items():
+                    btn.set_active(pct == cur_lim)
+                cur_ma = chg.get("charge_current_ma", 2000)
+                nearest_ma = min(self.curr_btns.keys(), key=lambda x: abs(x - cur_ma))
+                for ma, btn in self.curr_btns.items():
+                    btn.set_active(ma == nearest_ma)
+
+            # CPU & Power Profile
+            cpu = run_json(["/usr/local/bin/tb300fu-power-profile", "status"], {})
+            if cpu:
+                freqs = ", ".join(f"{f} MHz" for f in cpu.get("freqs_mhz", []))
+                self.cpu_status_row.set_subtitle(f"Governor: {cpu.get('governor', '?')}  •  {freqs}")
+                cur_prof = cpu.get("profile", "balanced")
+                for key, btn in self.prof_btns.items():
+                    btn.set_active(key == cur_prof)
+
+            # Sensors
+            ab_on = (AUTOBRIGHT_RUN.exists() and AUTOBRIGHT_RUN.read_text().strip() == "1") or (
+                AUTOBRIGHT_STATE.exists() and AUTOBRIGHT_STATE.read_text().strip() == "1"
+            )
+            self.autobright_row.set_active(ab_on)
+            self.autorot_row.set_active(not ROT_LOCK.exists())
+            lux_str, accel_str = read_iio_sensors()
+            self.als_row.set_subtitle(lux_str)
+            self.accel_row.set_subtitle(accel_str)
+
+            # USB Type-C & OTG
+            usb = run_json(["/usr/local/bin/tb300fu-usb-role", "status"], {})
+            if usb:
+                self.usb_status_row.set_subtitle(
+                    f"USB Role: {usb.get('usb_role', '?')}  •  "
+                    f"Data: {usb.get('data_role', '?')}  •  "
+                    f"Power: {usb.get('power_role', '?')}  •  "
+                    f"Orientation: {usb.get('orientation', '?')}"
+                )
+
+            # Audio & Jack
+            self.jack_auto_row.set_active(not JACK_MANUAL_FLAG.exists())
+            hp_on = HEADPHONE_FLAG.exists() and HEADPHONE_FLAG.read_text().strip() == "1"
+            self.aud_route_row.set_subtitle(f"Active route: {'3.5 mm Headphones' if hp_on else 'Built-in Stereo Speakers'}")
+
+            # GPS / GNSS
+            gnss = run_json(["/usr/local/bin/omamobile-gnss", "status"], {"available": False, "enabled": False})
+            self.gps_row.set_sensitive(bool(gnss.get("available")))
+            self.gps_row.set_active(bool(gnss.get("enabled")))
+            self.gps_row.set_subtitle(
+                "Active (bridging /dev/stpgps to gpsd)" if gnss.get("enabled")
+                else ("Ready (/dev/stpgps available)" if gnss.get("available") else "GNSS device unavailable")
+            )
+        finally:
+            self._updating = False
+        return True
+
+    def _on_limit_toggled(self, btn, pct):
+        if self._updating or not btn.get_active():
+            return
+        run_priv(["/usr/local/bin/tb300fu-charger-ctl", "set-limit", str(pct)])
+        GLib.timeout_add(300, self._refresh)
+
+    def _on_curr_toggled(self, btn, ma):
+        if self._updating or not btn.get_active():
+            return
+        run_priv(["/usr/local/bin/tb300fu-charger-ctl", "set-current", str(ma)])
+        GLib.timeout_add(300, self._refresh)
+
+    def _on_profile_toggled(self, btn, profile):
+        if self._updating or not btn.get_active():
+            return
+        run_priv(["/usr/local/bin/tb300fu-power-profile", "set", profile])
+        GLib.timeout_add(300, self._refresh)
+
+    def _on_autobright_toggled(self, row, _pspec):
+        if self._updating:
+            return
+        run_priv(["/usr/local/bin/toggle-autobrightness", "on" if row.get_active() else "off"])
+
+    def _on_autorot_toggled(self, row, _pspec):
+        if self._updating:
+            return
+        if row.get_active():
+            ROT_LOCK.unlink(missing_ok=True)
+        else:
+            ROT_LOCK.parent.mkdir(parents=True, exist_ok=True)
+            ROT_LOCK.write_text("1\n")
+
+    def _on_jack_auto_toggled(self, row, _pspec):
+        if self._updating:
+            return
+        run_priv(["/usr/local/bin/toggle-headphones", "auto-on" if row.get_active() else "auto-off"])
+
+    def _on_gps_toggled(self, row, _pspec):
+        if self._updating:
+            return
+        run_priv(["/usr/local/bin/omamobile-gnss", "enable" if row.get_active() else "disable"])
+
+
+class HardwareControlsApp(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="io.github.layolayo.TB300FUControls", flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+
+    def do_activate(self):
+        win = self.props.active_window or HardwareControlsWindow(self)
+        win.present()
+
+
+if __name__ == "__main__":
+    app = HardwareControlsApp()
+    sys.exit(app.run(sys.argv))

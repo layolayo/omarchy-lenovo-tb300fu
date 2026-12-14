@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Toggle or set automatic screen brightness on TB300FU."""
+
+import sys
+from pathlib import Path
+
+RUN_FLAG = Path("/run/tb300fu-autobrightness")
+STATE_FLAG = Path("/home/matthew/.local/state/omamobile/autobrightness")
+
+
+def current() -> bool:
+    for p in (RUN_FLAG, STATE_FLAG):
+        try:
+            if p.exists():
+                return p.read_text().strip() == "1"
+        except OSError:
+            pass
+    return False
+
+
+def main() -> int:
+    arg = sys.argv[1] if len(sys.argv) > 1 else "toggle"
+    if arg == "on":
+        val = True
+    elif arg == "off":
+        val = False
+    elif arg == "status":
+        print("1" if current() else "0")
+        return 0
+    else:
+        val = not current()
+    s = "1\n" if val else "0\n"
+    for p in (RUN_FLAG, STATE_FLAG):
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(s)
+        except OSError:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
