@@ -58,18 +58,35 @@ if "wiredHeadphones" not in text:
         text = text.replace(old_bt, new_bt, 1)
         changed = True
 
-    old_dnd = """          StatusGlyph {
-            visible: root.showDnd && root.doNotDisturb
-            text: "󰂛"
-          }"""
-    new_dnd = old_dnd + """
+    old_clock = """          font.bold: true
+        }"""
+    new_clock = """          font.bold: true
+        }
 
-          StatusGlyph {
-            id: audioOutGlyph
-            text: root.headphonesActive ? "󰋋" : "󰕾"
-          }"""
-    if old_dnd in text:
-        text = text.replace(old_dnd, new_dnd, 1)
+        StatusGlyph {
+          id: audioOutGlyph
+          anchors.left: clockText.right
+          anchors.leftMargin: Style.spacing.xl
+          anchors.verticalCenter: parent.verticalCenter
+          text: root.headphonesActive ? "󰋋" : "󰕾"
+        }"""
+    if old_clock in text:
+        text = text.replace(old_clock, new_clock, 1)
+        changed = True
+
+    old_press = """        onPressed: function(mouse) { pressY = mouse.y; pulled = false }"""
+    new_press = """        onPressed: function(mouse) {
+          pressY = mouse.y
+          pulled = false
+          var ax = audioOutGlyph.mapToItem(touch, audioOutGlyph.width / 2, 0).x
+          if (Math.abs(mouse.x - ax) <= Style.space(44)) {
+            pulled = true
+            root.wiredHeadphones = !root.wiredHeadphones
+            Quickshell.execDetached(["/usr/local/bin/toggle-headphones", root.wiredHeadphones ? "headphones" : "speakers"])
+          }
+        }"""
+    if old_press in text:
+        text = text.replace(old_press, new_press, 1)
         changed = True
 
 if changed:
