@@ -1,0 +1,10 @@
+#!/bin/sh
+export PATH=/usr/local/bin:/usr/bin:/bin
+export XDG_RUNTIME_DIR=/run/user/0
+export WAYLAND_DISPLAY=wayland-1
+URL=$(wl-paste --no-newline 2>/dev/null)
+case "$URL" in
+  http://*|https://*)
+    exec mpv "$URL"
+    ;;
+esac

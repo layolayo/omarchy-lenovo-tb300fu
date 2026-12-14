@@ -1,0 +1,86 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# One-shot setup script for Lenovo Tab M8 4th Gen (TB300FU, MT6761)
+# Run as root on an Arch Linux ARM (aarch64) + Omarchy + omamobile-shell rootfs.
+set -euo pipefail
+
+SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+echo "==> Installing required Arch Linux ARM packages..."
+pacman -S --noconfirm --needed \
+  socat webp-pixbuf-loader squeekboard brightnessctl \
+  python-dbus python-gobject wl-clipboard qt6-imageformats \
+  inotify-tools power-profiles-daemon mpv yt-dlp chromium
+
+echo "==> Updating yt-dlp to latest upstream release..."
+curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp \
+  -o /usr/local/bin/yt-dlp && chmod +x /usr/local/bin/yt-dlp || true
+
+echo "==> Installing TB300FU helper binaries..."
+install -Dm755 "$SRC_DIR/bin/enable-tb300fu-audio" /usr/local/bin/enable-tb300fu-audio
+install -Dm755 "$SRC_DIR/bin/tb300fu-autorotate" /usr/local/bin/tb300fu-autorotate
+install -Dm755 "$SRC_DIR/bin/rotate-screen" /usr/local/bin/rotate-screen
+install -Dm755 "$SRC_DIR/bin/start-omarchy" /usr/local/bin/start-omarchy
+install -Dm755 "$SRC_DIR/bin/omamobile-gnss" /usr/local/bin/omamobile-gnss
+install -Dm755 "$SRC_DIR/bin/play-clipboard-mpv" /usr/local/bin/play-clipboard-mpv
+install -Dm755 "$SRC_DIR/bin/yay" /usr/local/bin/yay
+install -Dm755 "$SRC_DIR/bin/chromium" /usr/local/bin/chromium
+install -Dm755 "$SRC_DIR/bin/omamobile-bt-addr" /usr/bin/omamobile-bt-addr
+
+echo "==> Installing systemd units, drop-ins, D-Bus policy, and WirePlumber soft-volume..."
+install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-audio.service" /etc/systemd/system/tb300fu-audio.service
+install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-autorotate.service" /etc/systemd/system/tb300fu-autorotate.service
+install -Dm644 "$SRC_DIR/etc/systemd/system/mtk-bt.service" /etc/systemd/system/mtk-bt.service
+install -Dm644 "$SRC_DIR/etc/systemd/system/bluetooth.service.d/type.conf" /etc/systemd/system/bluetooth.service.d/type.conf
+install -Dm644 "$SRC_DIR/etc/systemd/system/power-profiles-daemon.service.d/type.conf" /etc/systemd/system/power-profiles-daemon.service.d/type.conf
+install -Dm644 "$SRC_DIR/etc/systemd/logind.conf.d/power-key.conf" /etc/systemd/logind.conf.d/power-key.conf
+install -Dm644 "$SRC_DIR/etc/systemd/system.conf.d/watchdog.conf" /etc/systemd/system.conf.d/watchdog.conf
+install -Dm644 "$SRC_DIR/etc/dbus-1/system.d/net.hadess.SensorProxy.conf" /etc/dbus-1/system.d/net.hadess.SensorProxy.conf
+install -Dm644 "$SRC_DIR/etc/systemd/user/omamobile-autorotate.service" /etc/systemd/user/omamobile-autorotate.service
+install -Dm644 "$SRC_DIR/etc/wireplumber/wireplumber.conf.d/51-tb300fu-soft-volume.conf" /etc/wireplumber/wireplumber.conf.d/51-tb300fu-soft-volume.conf
+
+# Allow PipeWire and WirePlumber user services to run as root
+for u in pipewire.service pipewire.socket pipewire-pulse.service pipewire-pulse.socket wireplumber.service; do
+  mkdir -p "/etc/systemd/user/${u}.d"
+  printf '[Unit]\nConditionUser=\n' > "/etc/systemd/user/${u}.d/allow-root.conf"
+done
+
+echo "==> Installing Hyprland, Omarchy, GTK, Chromium, mpv, and desktop entries..."
+mkdir -p /root/.config/hypr /root/.config/gtk-3.0 /root/.config/omarchy/extensions /root/.config/mpv /root/.local/share/applications
+install -Dm644 "$SRC_DIR/hypr/looknfeel.lua" /root/.config/hypr/looknfeel.lua
+install -Dm644 "$SRC_DIR/hypr/monitors.lua" /root/.config/hypr/monitors.lua
+install -Dm644 "$SRC_DIR/hypr/input.lua" /root/.config/hypr/input.lua
+install -Dm644 "$SRC_DIR/hypr/autostart.lua" /root/.config/hypr/autostart.lua
+install -Dm644 "$SRC_DIR/gtk-3.0/gtk.css" /root/.config/gtk-3.0/gtk.css
+install -Dm644 "$SRC_DIR/omarchy/shell.json" /root/.config/omarchy/shell.json
+install -Dm644 "$SRC_DIR/omarchy/extensions/omarchy-menu.jsonc" /root/.config/omarchy/extensions/omarchy-menu.jsonc
+install -Dm644 "$SRC_DIR/mpv/mpv.conf" /root/.config/mpv/mpv.conf
+install -Dm644 "$SRC_DIR/chromium-flags.conf" /root/.config/chromium-flags.conf
+install -Dm644 "$SRC_DIR/applications/rotate-screen.desktop" /usr/share/applications/rotate-screen.desktop
+install -Dm644 "$SRC_DIR/applications/play-video.desktop" /usr/share/applications/play-video.desktop
+cp -f /usr/share/applications/rotate-screen.desktop /usr/share/applications/play-video.desktop /root/.local/share/applications/
+
+# Silence Wi-Fi-only cellular/call watchers if installed
+for w in omamobile-cell-watch omamobile-call-watch; do
+  if [ -x "/usr/bin/$w" ] && [ ! -e "/usr/bin/${w}.orig" ]; then
+    mv "/usr/bin/$w" "/usr/bin/${w}.orig"
+    printf '#!/bin/sh\nexec sleep infinity\n' > "/usr/bin/$w"
+    chmod +x "/usr/bin/$w"
+  fi
+done
+
+echo "==> Enabling services, linger, BlueZ auto-enable, and 2 GB swapfile..."
+sed -i 's/^#NameResolving = true/NameResolving = true/; s/^#AutoEnable=true/AutoEnable=true/' /etc/bluetooth/main.conf 2>/dev/null || true
+loginctl enable-linger root 2>/dev/null || true
+
+if [ ! -f /swapfile ]; then
+  fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null
+fi
+swapon /swapfile 2>/dev/null || true
+grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap defaults 0 0' >> /etc/fstab
+
+systemctl daemon-reload
+systemctl enable tb300fu-audio.service tb300fu-autorotate.service mtk-bt.service bluetooth.service power-profiles-daemon.service systemd-timesyncd.service
+update-desktop-database /usr/share/applications /root/.local/share/applications 2>/dev/null || true
+
+echo "==> TB300FU Omarchy setup complete! Reboot to apply all services."

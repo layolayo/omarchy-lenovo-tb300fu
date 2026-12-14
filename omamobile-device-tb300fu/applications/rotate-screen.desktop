@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Rotate Screen
+Comment=Toggle Portrait / Landscape orientation
+Exec=/usr/local/bin/rotate-screen
+Icon=object-rotate-right
+Terminal=false
+Type=Application
+Categories=System;Settings;

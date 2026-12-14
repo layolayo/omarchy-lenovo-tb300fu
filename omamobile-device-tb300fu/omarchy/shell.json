@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "bar": {
+    "id": "omamobile.bar",
+    "position": "top",
+    "transparent": false,
+    "clockFormat": "HH:mm",
+    "showBatteryPercent": true,
+    "quickSettings": "omamobile.quicksettings",
+    "layout": {
+      "left": [],
+      "center": [],
+      "right": []
+    }
+  },
+  "idle": {
+    "screensaver": 0,
+    "lock": 0
+  },
+  "plugins": [
+    {
+      "id": "omamobile.quicksettings"
+    },
+    {
+      "id": "omamobile.home"
+    },
+    {
+      "id": "omamobile.launcher"
+    },
+    {
+      "id": "omamobile.switcher"
+    },
+    {
+      "id": "omamobile.keyboard"
+    },
+    {
+      "id": "omamobile.back"
+    }
+  ],
+  "disabledPlugins": [
+    "omarchy.remote-session",
+    "omarchy.dock",
+    "omarchy.background",
+    "omarchy.lock"
+  ]
+}

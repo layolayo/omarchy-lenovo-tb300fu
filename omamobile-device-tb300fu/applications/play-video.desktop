@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Play Video
+Comment=Play copied YouTube/video URL smoothly in mpv
+Exec=/usr/local/bin/play-clipboard-mpv
+Icon=video-x-generic
+Terminal=false
+Type=Application
+Categories=AudioVideo;Video;

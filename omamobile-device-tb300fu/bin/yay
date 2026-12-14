@@ -1,0 +1,14 @@
+#!/bin/bash
+args=()
+for a in "$@"; do
+  case "$a" in
+    --aur|--repo|--cleanafter|--nocleanafter|--redownload|--noredownload|--rebuild|--norebuild|--useask|--nouseask|--combinedupgrade|--nocombinedupgrade|--batchinstall|--nobatchinstall|--provides|--noprovides|--pgpfetch|--nopgpfetch|--upmenu|--noupmenu|--removemake|--noremovemake|--diffmenu|--nodiffmenu|--editmenu|--noeditmenu|--cleanmenu|--nocleanmenu|--devel|--nodevel|--timeupdate|--notimeupdate|--sudoloop|--nosudoloop|--save)
+      ;;
+    --answerdiff=*|--answerclean=*|--answeredit=*|--answerupgrade=*|--mflags=*|--aururl=*|--builddir=*)
+      ;;
+    *)
+      args+=("$a")
+      ;;
+  esac
+done
+exec pacman "${args[@]}"

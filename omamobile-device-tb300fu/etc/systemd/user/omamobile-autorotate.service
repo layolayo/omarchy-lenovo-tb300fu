@@ -1,0 +1,8 @@
+[Unit]
+Description=Omamobile auto-rotate status bridge (backed by tb300fu-autorotate)
+[Service]
+Type=oneshot
+ExecStart=/bin/true
+RemainAfterExit=yes
+[Install]
+WantedBy=default.target

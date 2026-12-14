@@ -528,6 +528,7 @@
 
 	bat_gauge: gauge {
 		compatible = "mediatek,mt6357-gauge";
+		power-supplies = <&bq25601>;
 		monitored-battery = <&bat_pack>;
 		shunt-resistor-micro-ohms = <10000>;
 		mediatek,current-gain-permille = <1000>;
@@ -1095,9 +1096,9 @@
 			enable-gpios = <&pio 173 GPIO_ACTIVE_HIGH>;
 		};
 	};
-	bq25601: charger@6b {
+	bq25601: charger@1a {
 		compatible = "ti,bq25601";
-		reg = <0x6b>;
+		reg = <0x1a>;
 		monitored-battery = <&bat_pack>;
 		input-current-limit-microamp = <2000000>;
 		input-voltage-limit-microvolt = <4500000>;
