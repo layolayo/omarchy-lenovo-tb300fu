@@ -66,50 +66,12 @@ index d04bd5724..03c153dc0 100644
  obj-$(CONFIG_VIDEO_INTEL_CVS) += cvs/
 +obj-$(CONFIG_VIDEO_GC02M1) += gc02m1.o
 +obj-$(CONFIG_VIDEO_SC501CS) += sc501cs.o
-diff --git a/drivers/media/platform/mediatek/isp/mtk_seninf.c b/drivers/media/platform/mediatek/isp/mtk_seninf.c
-index b36d12f03..dc1b0a723 100644
---- a/drivers/media/platform/mediatek/isp/mtk_seninf.c
-+++ b/drivers/media/platform/mediatek/isp/mtk_seninf.c
-@@ -1037,6 +1037,33 @@ static int seninf_set_fmt(struct v4l2_subdev *sd,
- 	/* Interlaced formats are not supported yet. */
- 	fmt->format.field = V4L2_FIELD_NONE;
- 
-+	/*
-+	 * When userspace (e.g. libcamera SimplePipeline) selects a sensor on a
-+	 * sink pad without using the streams routing API, dynamically route that
-+	 * sink pad to the first output pad (MUX0 -> CAMSV0) so switching between
-+	 * front and rear sensors works seamlessly on a single CAMSV engine.
-+	 */
-+	if (!mtk_seninf_pad_is_source(priv, fmt->pad)) {
-+		u32 out_pad = priv->conf->nb_inputs;
-+		u32 cur_sink = 0;
-+		if (v4l2_subdev_routing_find_opposite_end(&state->routing, out_pad,
-+							  0, &cur_sink, NULL) ||
-+		    cur_sink != fmt->pad) {
-+			struct v4l2_subdev_route route = {
-+				.sink_pad = fmt->pad,
-+				.sink_stream = 0,
-+				.source_pad = out_pad,
-+				.source_stream = 0,
-+				.flags = V4L2_SUBDEV_ROUTE_FL_ACTIVE,
-+			};
-+			struct v4l2_subdev_krouting routing = {
-+				.routes = &route,
-+				.num_routes = 1,
-+			};
-+			__seninf_set_routing(sd, state, &routing);
-+		}
-+	}
-+
- 	/* Store the format. */
- 	format = v4l2_subdev_state_get_format(state, fmt->pad, fmt->stream);
- 	if (!format)
 diff --git a/drivers/media/i2c/gc02m1.c b/drivers/media/i2c/gc02m1.c
 new file mode 100644
-index 000000000..b865fc5f2
+index 000000000..e67cb4e1a
 --- /dev/null
 +++ b/drivers/media/i2c/gc02m1.c
-@@ -0,0 +1,610 @@
+@@ -0,0 +1,614 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * GalaxyCore GC02M1 2MP (1600x1200) 1-lane MIPI CSI-2 image sensor driver
@@ -630,7 +592,9 @@ index 000000000..b865fc5f2
 +	}
 +	dev_info(dev, "GalaxyCore GC02M1 detected (id=0x%04x)\n", chip_id);
 +
-+	v4l2_ctrl_handler_init(&gc->ctrl_handler, 6);
++	struct v4l2_fwnode_device_properties props;
++
++	v4l2_ctrl_handler_init(&gc->ctrl_handler, 8);
 +	ctrl = v4l2_ctrl_new_int_menu(&gc->ctrl_handler, &gc02m1_ctrl_ops,
 +				      V4L2_CID_LINK_FREQ, 0, 0, gc02m1_link_freqs);
 +	if (ctrl)
@@ -648,6 +612,8 @@ index 000000000..b865fc5f2
 +		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 +	v4l2_ctrl_new_std(&gc->ctrl_handler, &gc02m1_ctrl_ops,
 +			  V4L2_CID_VBLANK, 76, 4096, 1, 76);
++	if (!v4l2_fwnode_device_parse(dev, &props))
++		v4l2_ctrl_new_fwnode_properties(&gc->ctrl_handler, &gc02m1_ctrl_ops, &props);
 +	if (gc->ctrl_handler.error) {
 +		ret = gc->ctrl_handler.error;
 +		goto err_ctrl;
@@ -722,10 +688,10 @@ index 000000000..b865fc5f2
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/media/i2c/sc501cs.c b/drivers/media/i2c/sc501cs.c
 new file mode 100644
-index 000000000..15f92714e
+index 000000000..01a0b70e5
 --- /dev/null
 +++ b/drivers/media/i2c/sc501cs.c
-@@ -0,0 +1,549 @@
+@@ -0,0 +1,553 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * SmartSens SC501CS 5MP (2592x1944) 2-lane MIPI CSI-2 image sensor driver
@@ -1185,7 +1151,9 @@ index 000000000..15f92714e
 +	}
 +	dev_info(dev, "SmartSens SC501CS detected (id=0x%04x)\n", chip_id);
 +
-+	v4l2_ctrl_handler_init(&sc->ctrl_handler, 6);
++	struct v4l2_fwnode_device_properties props;
++
++	v4l2_ctrl_handler_init(&sc->ctrl_handler, 8);
 +	ctrl = v4l2_ctrl_new_int_menu(&sc->ctrl_handler, &sc501cs_ctrl_ops,
 +				      V4L2_CID_LINK_FREQ, 0, 0, sc501cs_link_freqs);
 +	if (ctrl)
@@ -1203,6 +1171,8 @@ index 000000000..15f92714e
 +		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 +	v4l2_ctrl_new_std(&sc->ctrl_handler, &sc501cs_ctrl_ops,
 +			  V4L2_CID_VBLANK, 56, 4096, 1, 56);
++	if (!v4l2_fwnode_device_parse(dev, &props))
++		v4l2_ctrl_new_fwnode_properties(&sc->ctrl_handler, &sc501cs_ctrl_ops, &props);
 +	if (sc->ctrl_handler.error) {
 +		ret = sc->ctrl_handler.error;
 +		goto err_ctrl;
