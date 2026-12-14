@@ -10,7 +10,7 @@ echo "==> Installing required Arch Linux ARM packages..."
 pacman -S --noconfirm --needed \
   socat webp-pixbuf-loader squeekboard brightnessctl \
   python-dbus python-gobject wl-clipboard qt6-imageformats \
-  inotify-tools power-profiles-daemon mpv yt-dlp chromium
+  inotify-tools power-profiles-daemon mpv yt-dlp chromium grim wayvnc
 
 echo "==> Updating yt-dlp to latest upstream release..."
 curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp \
@@ -25,6 +25,8 @@ install -Dm755 "$SRC_DIR/bin/omamobile-gnss" /usr/local/bin/omamobile-gnss
 install -Dm755 "$SRC_DIR/bin/play-clipboard-mpv" /usr/local/bin/play-clipboard-mpv
 install -Dm755 "$SRC_DIR/bin/yay" /usr/local/bin/yay
 install -Dm755 "$SRC_DIR/bin/chromium" /usr/local/bin/chromium
+install -Dm755 "$SRC_DIR/bin/toggle-vnc" /usr/local/bin/toggle-vnc
+install -Dm755 "$SRC_DIR/bin/patch-tb300fu-quicksettings" /usr/local/bin/patch-tb300fu-quicksettings
 install -Dm755 "$SRC_DIR/bin/omamobile-bt-addr" /usr/bin/omamobile-bt-addr
 
 echo "==> Installing systemd units, drop-ins, D-Bus policy, and WirePlumber soft-volume..."
@@ -38,6 +40,11 @@ install -Dm644 "$SRC_DIR/etc/systemd/system.conf.d/watchdog.conf" /etc/systemd/s
 install -Dm644 "$SRC_DIR/etc/dbus-1/system.d/net.hadess.SensorProxy.conf" /etc/dbus-1/system.d/net.hadess.SensorProxy.conf
 install -Dm644 "$SRC_DIR/etc/systemd/user/omamobile-autorotate.service" /etc/systemd/user/omamobile-autorotate.service
 install -Dm644 "$SRC_DIR/etc/wireplumber/wireplumber.conf.d/51-tb300fu-soft-volume.conf" /etc/wireplumber/wireplumber.conf.d/51-tb300fu-soft-volume.conf
+install -Dm644 "$SRC_DIR/etc/wireplumber/wireplumber.conf.d/52-tb300fu-bluez.conf" /etc/wireplumber/wireplumber.conf.d/52-tb300fu-bluez.conf
+
+echo "==> Installing ALSA UCM2 profile (stereo speakers, headphones, internal mic)..."
+install -Dm644 "$SRC_DIR/alsa-ucm2/conf.d/mt6765-mt6357/lenovo-tb300fu.conf" /usr/share/alsa/ucm2/conf.d/mt6765-mt6357/lenovo-tb300fu.conf
+install -Dm644 "$SRC_DIR/alsa-ucm2/Lenovo/tb300fu/HiFi.conf" /usr/share/alsa/ucm2/Lenovo/tb300fu/HiFi.conf
 
 # Allow PipeWire and WirePlumber user services to run as root
 for u in pipewire.service pipewire.socket pipewire-pulse.service pipewire-pulse.socket wireplumber.service; do
@@ -46,7 +53,9 @@ for u in pipewire.service pipewire.socket pipewire-pulse.service pipewire-pulse.
 done
 
 echo "==> Installing Hyprland, Omarchy, GTK, Chromium, mpv, and desktop entries..."
-mkdir -p /root/.config/hypr /root/.config/gtk-3.0 /root/.config/omarchy/extensions /root/.config/mpv /root/.local/share/applications
+mkdir -p /root/.config/hypr /root/.config/gtk-3.0 /root/.config/omarchy/extensions /root/.config/omamobile /root/.config/mpv /root/.local/share/applications
+install -Dm644 "$SRC_DIR/omamobile/quicksettings.json" /root/.config/omamobile/quicksettings.json
+/usr/local/bin/patch-tb300fu-quicksettings || true
 install -Dm644 "$SRC_DIR/hypr/looknfeel.lua" /root/.config/hypr/looknfeel.lua
 install -Dm644 "$SRC_DIR/hypr/monitors.lua" /root/.config/hypr/monitors.lua
 install -Dm644 "$SRC_DIR/hypr/input.lua" /root/.config/hypr/input.lua

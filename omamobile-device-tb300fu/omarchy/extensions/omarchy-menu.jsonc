@@ -85,4 +85,5 @@
   "install.ai.hermes": {"when": "false"},
   // Omamobile: fingerprint setup on the screen, through fprintd
   "setup.security.fingerprint": {"icon": "󰈷", "label": "Fingerprint", "when": "test -x /usr/lib/omamobile-fp/omamobile-fp-chroot", "action": "omarchy-shell shell summon omamobile.fingerprint '{\"page\":\"enroll\"}'"},
+  "setup.vnc": {"icon": "󰢹", "label": "VNC Screen Sharing", "description": "Toggle wayvnc on port 5900", "checked": "pgrep -x wayvnc >/dev/null", "action": "/usr/local/bin/toggle-vnc"},
 }

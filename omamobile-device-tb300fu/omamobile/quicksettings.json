@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "tiles": [
+    "wifi",
+    "bluetooth",
+    "rotation-lock",
+    "battery-saver",
+    "dnd",
+    "airplane",
+    "stay-awake",
+    "dark-theme",
+    "screenshot",
+    "keyboard",
+    "clipboard",
+    "mic"
+  ]
+}

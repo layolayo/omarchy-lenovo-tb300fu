@@ -1,0 +1,8 @@
+#!/bin/sh
+export XDG_RUNTIME_DIR=/run/user/0
+export WAYLAND_DISPLAY=wayland-1
+if pgrep -x wayvnc >/dev/null 2>&1; then
+  pkill -TERM wayvnc
+else
+  setsid -f wayvnc --render-cursor 0.0.0.0 5900 </dev/null >/dev/null 2>&1
+fi

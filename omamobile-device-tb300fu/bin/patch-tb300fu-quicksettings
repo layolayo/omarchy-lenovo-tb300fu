@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Idempotent QuickSettings.qml layout patch for Lenovo Tab M8 4th Gen (TB300FU):
+#  1. Floor tileWidth with a 2 px margin to prevent right-border clipping under
+#     Qt's software renderer.
+#  2. Show a clear "More tiles (N pages)" prompt on the collapsed handle and a
+#     tappable "Page X / N" indicator when expanded.
+from pathlib import Path
+import sys
+
+p = Path("/usr/share/omamobile/shell/plugins/omamobile.quicksettings/QuickSettings.qml")
+if not p.exists():
+    sys.exit(0)
+
+text = p.read_text()
+changed = False
+
+old_tw = "readonly property real tileWidth: (width - columnSpacing * (columns - 1)) / columns"
+new_tw = "readonly property real tileWidth: Math.floor((width - columnSpacing * (columns - 1) - 2) / columns)"
+if old_tw in text:
+    text = text.replace(old_tw, new_tw)
+    changed = True
+
+old_dots = """            Row {
+              anchors.centerIn: parent
+              spacing: Style.spacing.md
+              visible: root.tilePages.length > 1
+
+              Repeater {
+                model: root.tilePages.length
+                delegate: Rectangle {
+                  width: Math.max(6, Style.space(7))
+                  height: width
+                  radius: width / 2
+                  color: index === pager.currentIndex ? Commons.Color.accent : Util.alpha(root.foreground, 0.3)
+                }
+              }
+            }"""
+
+new_dots = """            Row {
+              anchors.centerIn: parent
+              spacing: Style.spacing.md
+              visible: root.tilePages.length > 1
+
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "Page " + (pager.currentIndex + 1) + " / " + root.tilePages.length
+                color: Qt.darker(root.foreground, 1.3)
+                font.family: Style.font.family
+                font.pixelSize: Readable.px(Style.font.caption)
+              }
+
+              Repeater {
+                model: root.tilePages.length
+                delegate: Rectangle {
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: index === pager.currentIndex ? Math.max(18, Style.space(20)) : Math.max(8, Style.space(9))
+                  height: Math.max(8, Style.space(9))
+                  radius: height / 2
+                  color: index === pager.currentIndex ? Commons.Color.accent : Util.alpha(root.foreground, 0.35)
+
+                  MouseArea {
+                    anchors.fill: parent
+                    anchors.margins: -6
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: pager.currentIndex = index
+                  }
+                }
+              }
+            }"""
+
+if old_dots in text:
+    text = text.replace(old_dots, new_dots, 1)
+    changed = True
+
+old_handle = """        Rectangle {
+          anchors.centerIn: parent
+          width: Style.space(48)
+          height: Math.max(4, Style.space(4))
+          radius: height / 2
+          color: Util.alpha(root.foreground, 0.35)
+        }"""
+
+new_handle = """        Row {
+          anchors.centerIn: parent
+          spacing: Style.spacing.sm
+
+          Rectangle {
+            visible: root.expanded || root.layout.length <= root.quickTiles.length
+            anchors.verticalCenter: parent.verticalCenter
+            width: Style.space(48)
+            height: Math.max(4, Style.space(4))
+            radius: height / 2
+            color: Util.alpha(root.foreground, 0.35)
+          }
+
+          Text {
+            visible: !root.expanded && root.layout.length > root.quickTiles.length
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: "󰅀  More tiles (" + root.tilePages.length + " pages)"
+            color: Qt.darker(root.foreground, 1.25)
+            font.family: Style.font.family
+            font.pixelSize: Readable.px(Style.font.caption)
+          }
+        }"""
+
+if old_handle in text:
+    text = text.replace(old_handle, new_handle, 1)
+    changed = True
+
+old_ma = "width: Math.max(96, Style.space(120))"
+new_ma = "width: Math.max(200, Style.space(220))"
+if old_ma in text:
+    text = text.replace(old_ma, new_ma, 1)
+    changed = True
+
+if changed:
+    p.write_text(text)
+    print("Applied TB300FU QuickSettings.qml layout patch")
