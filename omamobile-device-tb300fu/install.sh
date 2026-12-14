@@ -26,13 +26,16 @@ install -Dm755 "$SRC_DIR/bin/play-clipboard-mpv" /usr/local/bin/play-clipboard-m
 install -Dm755 "$SRC_DIR/bin/yay" /usr/local/bin/yay
 install -Dm755 "$SRC_DIR/bin/chromium" /usr/local/bin/chromium
 install -Dm755 "$SRC_DIR/bin/toggle-vnc" /usr/local/bin/toggle-vnc
+install -Dm755 "$SRC_DIR/bin/toggle-headphones" /usr/local/bin/toggle-headphones
 install -Dm755 "$SRC_DIR/bin/patch-tb300fu-quicksettings" /usr/local/bin/patch-tb300fu-quicksettings
+install -Dm755 "$SRC_DIR/bin/patch-tb300fu-bar" /usr/local/bin/patch-tb300fu-bar
 install -Dm755 "$SRC_DIR/bin/omamobile-bt-addr" /usr/bin/omamobile-bt-addr
 
 echo "==> Installing systemd units, drop-ins, D-Bus policy, and WirePlumber soft-volume..."
 install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-audio.service" /etc/systemd/system/tb300fu-audio.service
 install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-autorotate.service" /etc/systemd/system/tb300fu-autorotate.service
 install -Dm644 "$SRC_DIR/etc/systemd/system/mtk-bt.service" /etc/systemd/system/mtk-bt.service
+install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-sleep-mode.service" /etc/systemd/system/tb300fu-sleep-mode.service
 install -Dm644 "$SRC_DIR/etc/systemd/system/bluetooth.service.d/type.conf" /etc/systemd/system/bluetooth.service.d/type.conf
 install -Dm644 "$SRC_DIR/etc/systemd/system/power-profiles-daemon.service.d/type.conf" /etc/systemd/system/power-profiles-daemon.service.d/type.conf
 install -Dm644 "$SRC_DIR/etc/systemd/logind.conf.d/power-key.conf" /etc/systemd/logind.conf.d/power-key.conf
@@ -56,6 +59,7 @@ echo "==> Installing Hyprland, Omarchy, GTK, Chromium, mpv, and desktop entries.
 mkdir -p /root/.config/hypr /root/.config/gtk-3.0 /root/.config/omarchy/extensions /root/.config/omamobile /root/.config/mpv /root/.local/share/applications
 install -Dm644 "$SRC_DIR/omamobile/quicksettings.json" /root/.config/omamobile/quicksettings.json
 /usr/local/bin/patch-tb300fu-quicksettings || true
+/usr/local/bin/patch-tb300fu-bar || true
 install -Dm644 "$SRC_DIR/hypr/looknfeel.lua" /root/.config/hypr/looknfeel.lua
 install -Dm644 "$SRC_DIR/hypr/monitors.lua" /root/.config/hypr/monitors.lua
 install -Dm644 "$SRC_DIR/hypr/input.lua" /root/.config/hypr/input.lua
@@ -89,7 +93,7 @@ swapon /swapfile 2>/dev/null || true
 grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap defaults 0 0' >> /etc/fstab
 
 systemctl daemon-reload
-systemctl enable tb300fu-audio.service tb300fu-autorotate.service mtk-bt.service bluetooth.service power-profiles-daemon.service systemd-timesyncd.service
+systemctl enable tb300fu-audio.service tb300fu-autorotate.service tb300fu-sleep-mode.service mtk-bt.service bluetooth.service power-profiles-daemon.service systemd-timesyncd.service
 update-desktop-database /usr/share/applications /root/.local/share/applications 2>/dev/null || true
 
 echo "==> TB300FU Omarchy setup complete! Reboot to apply all services."

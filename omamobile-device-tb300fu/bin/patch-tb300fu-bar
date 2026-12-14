@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Idempotent Bar.qml patch for Lenovo Tab M8 4th Gen (TB300FU):
+# Shows a headphones icon in the top status bar whenever either Bluetooth
+# headphones or wired 3.5 mm headphones (/run/tb300fu-headphones == "1") are active.
+from pathlib import Path
+import sys
+
+p = Path("/usr/share/omamobile/shell/plugins/omamobile.bar/Bar.qml")
+if not p.exists():
+    sys.exit(0)
+
+text = p.read_text()
+changed = False
+
+if "Quickshell.Services.Pipewire" not in text:
+    text = text.replace(
+        "import Quickshell.Services.UPower\n",
+        "import Quickshell.Services.Pipewire\nimport Quickshell.Services.UPower\n",
+        1,
+    )
+    changed = True
+
+if "wiredHeadphones" not in text:
+    old_bt = """  readonly property bool bluetoothConnected: {
+    var devices = Bluetooth.devices ? Bluetooth.devices.values : []
+    for (var i = 0; i < devices.length; i++)
+      if (devices[i] && devices[i].connected) return true
+    return false
+  }"""
+    new_bt = old_bt + """
+
+  PwObjectTracker {
+    objects: Pipewire.defaultAudioSink ? [Pipewire.defaultAudioSink] : []
+  }
+
+  property bool wiredHeadphones: false
+
+  FileView {
+    id: wiredHpFile
+    path: "/run/tb300fu-headphones"
+    watchChanges: true
+    printErrors: false
+    onLoaded: root.wiredHeadphones = (text().trim() === "1")
+    onLoadFailed: root.wiredHeadphones = false
+    onFileChanged: reload()
+  }
+
+  readonly property bool headphonesActive: {
+    if (root.wiredHeadphones) return true
+    var sink = Pipewire.defaultAudioSink
+    if (!sink) return false
+    var name = String(sink.name || "").toLowerCase()
+    var desc = String(sink.description || "").toLowerCase()
+    return name.indexOf("bluez") !== -1 || desc.indexOf("headphone") !== -1 || desc.indexOf("headset") !== -1
+  }"""
+    if old_bt in text:
+        text = text.replace(old_bt, new_bt, 1)
+        changed = True
+
+    old_dnd = """          StatusGlyph {
+            visible: root.showDnd && root.doNotDisturb
+            text: "󰂛"
+          }"""
+    new_dnd = old_dnd + """
+
+          StatusGlyph {
+            visible: root.headphonesActive
+            text: "󰋋"
+          }"""
+    if old_dnd in text:
+        text = text.replace(old_dnd, new_dnd, 1)
+        changed = True
+
+if changed:
+    p.write_text(text)
+    print("Applied TB300FU Bar.qml headphones indicator patch")

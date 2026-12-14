@@ -1105,7 +1105,17 @@
 	};
 };
 
+&i2c2 {
+	clock-frequency = <400000>;
+	status = "okay";
+};
+
 &i2c3 {
+	clock-frequency = <400000>;
+	status = "okay";
+};
+
+&i2c4 {
 	clock-frequency = <400000>;
 	status = "okay";
 };

@@ -1,0 +1,11 @@
+[Unit]
+Description=Set default suspend mode to s2idle on TB300FU
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c "echo s2idle > /sys/power/mem_sleep"
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

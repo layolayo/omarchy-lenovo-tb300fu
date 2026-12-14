@@ -6,6 +6,7 @@ Before=bluetooth.service
 [Service]
 Type=oneshot
 ExecStart=/bin/sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do [ -e /sys/class/net/wlan0 ] && break; sleep 1; done; insmod /lib/modules/$(uname -r)/extra/btmtk_wmt.ko || true; sleep 1; /usr/bin/omamobile-bt-addr hci0 || true'
+ExecStartPost=-/bin/sh -c 'sleep 2; XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus systemctl --user restart wireplumber'
 RemainAfterExit=yes
 
 [Install]

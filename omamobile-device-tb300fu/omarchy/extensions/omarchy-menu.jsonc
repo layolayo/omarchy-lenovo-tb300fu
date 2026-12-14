@@ -85,5 +85,8 @@
   "install.ai.hermes": {"when": "false"},
   // Omamobile: fingerprint setup on the screen, through fprintd
   "setup.security.fingerprint": {"icon": "󰈷", "label": "Fingerprint", "when": "test -x /usr/lib/omamobile-fp/omamobile-fp-chroot", "action": "omarchy-shell shell summon omamobile.fingerprint '{\"page\":\"enroll\"}'"},
-  "setup.vnc": {"icon": "󰢹", "label": "VNC Screen Sharing", "description": "Toggle wayvnc on port 5900", "checked": "pgrep -x wayvnc >/dev/null", "action": "/usr/local/bin/toggle-vnc"},
+  "setup.vnc-stop": {"icon": "󰢹", "label": "VNC: On", "description": "wayvnc running on port 5900", "when": "pgrep -x wayvnc >/dev/null", "action": "/usr/local/bin/toggle-vnc"},
+  "setup.audio-speakers": {"icon": "󰋋", "label": "Audio: 3.5 mm", "description": "Switch back to built-in speakers", "when": "grep -qx 1 /run/tb300fu-headphones 2>/dev/null", "action": "/usr/local/bin/toggle-headphones speakers"},
+  "setup.audio-headphones": {"icon": "󰕾", "label": "Audio: Speakers", "description": "Mute speakers for 3.5 mm headphones", "when": "! grep -qx 1 /run/tb300fu-headphones 2>/dev/null", "action": "/usr/local/bin/toggle-headphones headphones"},
+  "setup.vnc-start": {"icon": "󰢹", "label": "VNC: Off", "description": "Start wayvnc on port 5900", "when": "! pgrep -x wayvnc >/dev/null", "action": "/usr/local/bin/toggle-vnc"},
 }
