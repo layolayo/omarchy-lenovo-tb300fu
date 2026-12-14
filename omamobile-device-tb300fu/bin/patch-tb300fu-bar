@@ -66,25 +66,34 @@ if "wiredHeadphones" not in text:
 
           Item {
             anchors.verticalCenter: parent.verticalCenter
-            implicitWidth: audioOutGlyph.implicitWidth
-            implicitHeight: barWindow.height
+            width: Math.max(Style.space(40), audioOutGlyph.implicitWidth + Style.space(16))
+            height: barWindow.height
 
             StatusGlyph {
               id: audioOutGlyph
+              anchors.centerIn: parent
               text: root.headphonesActive ? "󰋋" : "󰕾"
+              opacity: audioOutMa.pressed ? 0.5 : 1.0
             }
 
             MouseArea {
+              id: audioOutMa
+              z: 5
               anchors.fill: parent
-              anchors.leftMargin: -Style.space(8)
-              anchors.rightMargin: -Style.space(8)
               property real pressY: 0
               property bool pulled: false
               onPressed: function(mouse) { pressY = mouse.y; pulled = false }
               onPositionChanged: function(mouse) {
                 if (!pulled && mouse.y - pressY > Style.space(14)) { pulled = true; root.openQuickSettings() }
               }
-              onClicked: if (!pulled) Quickshell.execDetached(["/usr/local/bin/toggle-headphones"])
+              onClicked: if (!pulled) {
+                root.wiredHeadphones = !root.wiredHeadphones
+                Quickshell.execDetached(["/usr/local/bin/toggle-headphones", root.wiredHeadphones ? "headphones" : "speakers"])
+              }
+              function triggerPress(button) {
+                root.wiredHeadphones = !root.wiredHeadphones
+                Quickshell.execDetached(["/usr/local/bin/toggle-headphones", root.wiredHeadphones ? "headphones" : "speakers"])
+              }
               Component.onCompleted: root.clickTargets = root.clickTargets.concat([this])
               Component.onDestruction: root.clickTargets = root.clickTargets.filter(function(t) { return t !== this }, this)
             }
