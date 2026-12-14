@@ -66,6 +66,83 @@ index d04bd5724..03c153dc0 100644
  obj-$(CONFIG_VIDEO_INTEL_CVS) += cvs/
 +obj-$(CONFIG_VIDEO_GC02M1) += gc02m1.o
 +obj-$(CONFIG_VIDEO_SC501CS) += sc501cs.o
+diff --git a/drivers/media/platform/mediatek/isp/mtk_seninf.c b/drivers/media/platform/mediatek/isp/mtk_seninf.c
+index b36d12f03..ca8540ddb 100644
+--- a/drivers/media/platform/mediatek/isp/mtk_seninf.c
++++ b/drivers/media/platform/mediatek/isp/mtk_seninf.c
+@@ -764,6 +764,11 @@ static void mtk_seninf_top_mux_setup(struct mtk_seninf *priv,
+ 		val = mtk_seninf_read(priv, SENINF_TOP_CAM_MUX_CTRL)
+ 		    & ~(0xf << (cam_mux * 4));
+ 		val |= (mux->mux_id & 0xf) << (cam_mux * 4);
++		/* On MT6761, CAMSV1 (0x15051000) is wired to CAM_MUX nibble 4 (bits [19:16]). */
++		if (mux->mux_id == 1) {
++			val &= ~(0xf << 16);
++			val |= (mux->mux_id & 0xf) << 16;
++		}
+ 		mtk_seninf_write(priv, SENINF_TOP_CAM_MUX_CTRL, val);
+ 		return;
+ 	}
+@@ -1037,6 +1042,40 @@ static int seninf_set_fmt(struct v4l2_subdev *sd,
+ 	/* Interlaced formats are not supported yet. */
+ 	fmt->format.field = V4L2_FIELD_NONE;
+ 
++	/*
++	 * libcamera SimplePipeline does not use the V4L2 streams routing API and
++	 * always captures from the first output pad (pad 4 -> CAMSV0 /dev/video0).
++	 * When userspace sets a format on a sink pad that is currently routed to
++	 * another output pad, swap its route with the one on output pad 4 so BOTH
++	 * sink pads always remain present in state->routing (never returning EINVAL)
++	 * while routing the selected sensor to CAMSV0.
++	 */
++	if (!mtk_seninf_pad_is_source(priv, fmt->pad) &&
++	    state->routing.num_routes >= 2) {
++		u32 out0 = priv->conf->nb_inputs;
++		int idx_me = -1, idx_out0 = -1;
++		unsigned int i;
++
++		for (i = 0; i < state->routing.num_routes; i++) {
++			if (state->routing.routes[i].sink_pad == fmt->pad)
++				idx_me = i;
++			if (state->routing.routes[i].source_pad == out0)
++				idx_out0 = i;
++		}
++		if (idx_me >= 0 && idx_out0 >= 0 && idx_me != idx_out0) {
++			struct v4l2_subdev_route routes[SENINF_MAX_NUM_OUTPUTS] = { };
++			struct v4l2_subdev_krouting routing = {
++				.routes = routes,
++				.num_routes = min_t(u32, state->routing.num_routes,
++						    SENINF_MAX_NUM_OUTPUTS),
++			};
++			memcpy(routes, state->routing.routes,
++			       routing.num_routes * sizeof(*routes));
++			swap(routes[idx_me].source_pad, routes[idx_out0].source_pad);
++			__seninf_set_routing(sd, state, &routing);
++		}
++	}
++
+ 	/* Store the format. */
+ 	format = v4l2_subdev_state_get_format(state, fmt->pad, fmt->stream);
+ 	if (!format)
+diff --git a/drivers/phy/mediatek/phy-mtk-mipi-csi-0-5.c b/drivers/phy/mediatek/phy-mtk-mipi-csi-0-5.c
+index a3aa673cc..e072fe414 100644
+--- a/drivers/phy/mediatek/phy-mtk-mipi-csi-0-5.c
++++ b/drivers/phy/mediatek/phy-mtk-mipi-csi-0-5.c
+@@ -195,10 +195,11 @@ static int mtk_mipi_phy_power_off(struct phy *phy)
+ 	mtk_phy_update_field(base + CSIXB_OFFSET + MIPI_RX_ANA00_CSIXA, RG_CSIXA_BG_CORE_EN, 0);
+ 	mtk_phy_update_field(base + CSIXB_OFFSET + MIPI_RX_ANA00_CSIXA, RG_CSIXA_BG_LPF_EN, 0);
+ 
+-	if (port->data && port->data->csi_en_gate) {
+-		mtk_phy_clear_bits(base + MIPI_RX_WRAPPER80_CSIXA, CSR_CSI_EN);
+-		mtk_phy_clear_bits(base + CSIXB_OFFSET + MIPI_RX_WRAPPER80_CSIXA, CSR_CSI_EN);
+-	}
++	/*
++	 * On MT6761, CSI0A WRAPPER80 CSR_CSI_EN (0x11c10080 bit 1) is a shared
++	 * parent clock gate for CSI2 as well; leave CSR_CSI_EN enabled on power
++	 * off so stopping CSI0 does not gate off CSI2 on subsequent captures.
++	 */
+ 
+ 	clk_bulk_disable_unprepare(port->num_clks, port->clks);
+ 
 diff --git a/drivers/media/i2c/gc02m1.c b/drivers/media/i2c/gc02m1.c
 new file mode 100644
 index 000000000..e67cb4e1a

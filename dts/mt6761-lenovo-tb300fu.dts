@@ -1267,6 +1267,12 @@
 				remote-endpoint = <&rear_cam_out>;
 			};
 		};
+
+		port@5 {
+			seninf_camsv2_endpoint: endpoint {
+				remote-endpoint = <&camsv2_endpoint>;
+			};
+		};
 	};
 };
 
@@ -1282,6 +1288,29 @@
 	clock-names = "cam", "camtg", "camsv";
 	iommus = <&iommu MTK_M4U_ID(2, 5)>;
 	status = "okay";
+};
+
+&{/soc} {
+	camsv2: camsv@15051000 {
+		compatible = "mediatek,mt8365-camsv";
+		reg = <0 0x15051000 0 0x100>,
+		      <0 0x15051208 0 0x100>,
+		      <0 0x15051400 0 0x100>;
+		interrupts = <GIC_SPI 184 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&camsys CLK_CAM>,
+			 <&camsys CLK_CAMTG>,
+			 <&camsys CLK_CAMSV1>;
+		clock-names = "cam", "camtg", "camsv";
+		mediatek,larb = <&smi_larb3>;
+		iommus = <&iommu MTK_M4U_ID(2, 6)>;
+		power-domains = <&spm MT6765_POWER_DOMAIN_CAM>;
+
+		port {
+			camsv2_endpoint: endpoint {
+				remote-endpoint = <&seninf_camsv2_endpoint>;
+			};
+		};
+	};
 };
 
 &mcucfg {
