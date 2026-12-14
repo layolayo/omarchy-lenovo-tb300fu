@@ -100,7 +100,7 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         scroll.set_child(page)
 
         # 1. Battery & Charger
-        bat_group = Adw.PreferencesGroup(title="Battery & Charger", description="MT6357 Fuel Gauge & BQ25601 Charger")
+        bat_group = Adw.PreferencesGroup(title="Battery &amp; Charger", description="MT6357 Fuel Gauge &amp; BQ25601 Charger")
         page.add(bat_group)
 
         self.bat_telemetry_row = Adw.ActionRow(title="Battery Telemetry", subtitle="Loading...")
@@ -120,7 +120,7 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         self.limit_row.add_suffix(limit_box)
         bat_group.add(self.limit_row)
 
-        self.curr_row = Adw.ActionRow(title="Charge Current Limit", subtitle="Maximum charging & USB input current")
+        self.curr_row = Adw.ActionRow(title="Charge Current Limit", subtitle="Maximum charging &amp; USB input current")
         curr_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
         self.curr_btns = {}
         for ma in (500, 1000, 1500, 2000):
@@ -132,7 +132,7 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         bat_group.add(self.curr_row)
 
         # 2. CPU & Power Profiles
-        cpu_group = Adw.PreferencesGroup(title="CPU & Power Profile", description="Quad-core Cortex-A53 frequency governor")
+        cpu_group = Adw.PreferencesGroup(title="CPU &amp; Power Profile", description="Quad-core Cortex-A53 frequency governor")
         page.add(cpu_group)
 
         self.cpu_status_row = Adw.ActionRow(title="CPU Frequencies", subtitle="Loading...")
@@ -150,17 +150,17 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         cpu_group.add(prof_row)
 
         # 3. Display & Sensors
-        disp_group = Adw.PreferencesGroup(title="Display & Sensors", description="SGM37604A Backlight, STK3311 Ambient Light, MC3416 Accelerometer")
+        disp_group = Adw.PreferencesGroup(title="Display &amp; Sensors", description="SGM37604A Backlight, STK3311 Ambient Light, MC3416 Accelerometer")
         page.add(disp_group)
 
         self.autobright_row = Adw.SwitchRow(title="Auto-Brightness", subtitle="Adjust screen backlight automatically from ambient light sensor")
         self.autobright_row.connect("notify::active", self._on_autobright_toggled)
         disp_group.add(self.autobright_row)
 
-        self.als_row = Adw.ActionRow(title="Ambient Light & Proximity", subtitle="Reading...")
+        self.als_row = Adw.ActionRow(title="Ambient Light &amp; Proximity", subtitle="Reading...")
         disp_group.add(self.als_row)
 
-        self.autorot_row = Adw.SwitchRow(title="Auto-Rotation", subtitle="Rotate display & touch automatically from 3-axis accelerometer")
+        self.autorot_row = Adw.SwitchRow(title="Auto-Rotation", subtitle="Rotate display &amp; touch automatically from 3-axis accelerometer")
         self.autorot_row.connect("notify::active", self._on_autorot_toggled)
         disp_group.add(self.autorot_row)
 
@@ -168,7 +168,7 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         disp_group.add(self.accel_row)
 
         # 4. USB Type-C & OTG
-        usb_group = Adw.PreferencesGroup(title="USB Type-C & OTG", description="Richtek RT1711H Type-C Controller & Dual-Role MUSB")
+        usb_group = Adw.PreferencesGroup(title="USB Type-C &amp; OTG", description="Richtek RT1711H Type-C Controller &amp; Dual-Role MUSB")
         page.add(usb_group)
 
         self.usb_status_row = Adw.ActionRow(title="Type-C Port Status", subtitle="Loading...")
@@ -186,7 +186,7 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         usb_group.add(usb_role_row)
 
         # 5. Audio & 3.5 mm Jack
-        aud_group = Adw.PreferencesGroup(title="Audio & 3.5 mm Jack", description="Dual AW87390 Stereo Speakers & MT6357 Headphone Output")
+        aud_group = Adw.PreferencesGroup(title="Audio &amp; 3.5 mm Jack", description="Dual AW87390 Stereo Speakers &amp; MT6357 Headphone Output")
         page.add(aud_group)
 
         self.jack_auto_row = Adw.SwitchRow(title="Automatic 3.5 mm Jack Switching", subtitle="Switch between speakers and headphones on plug/unplug")

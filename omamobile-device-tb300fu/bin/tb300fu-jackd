@@ -39,11 +39,17 @@ def find_jack_event_device() -> str | None:
     return None
 
 
+# On TB300FU GPIO9 is LOW when unplugged; with GPIO_ACTIVE_LOW in DTS the
+# raw SW_HEADPHONE_INSERT bit is inverted (True = unplugged, False = plugged).
+INVERT_JACK_POLARITY = True
+
+
 def read_initial_state(fd: int) -> bool | None:
     buf = bytearray(8)
     try:
         fcntl.ioctl(fd, EVIOCGSW_8, buf, True)
-        return bool(buf[0] & (1 << SW_HEADPHONE_INSERT))
+        raw = bool(buf[0] & (1 << SW_HEADPHONE_INSERT))
+        return (not raw) if INVERT_JACK_POLARITY else raw
     except OSError:
         return None
 
@@ -85,7 +91,8 @@ def main() -> None:
                     break
                 _sec, _usec, ev_type, code, value = EVENT_STRUCT.unpack(data)
                 if ev_type == EV_SW and code == SW_HEADPHONE_INSERT:
-                    apply_route(bool(value))
+                    plugged = (not bool(value)) if INVERT_JACK_POLARITY else bool(value)
+                    apply_route(plugged)
         except OSError:
             pass
         finally:
