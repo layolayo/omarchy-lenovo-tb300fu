@@ -42,7 +42,7 @@ def main() -> int:
     attrs = termios.tcgetattr(slave_fd)
     attrs[3] &= ~(termios.ECHO | termios.ICANON | termios.ISIG)
     termios.tcsetattr(slave_fd, termios.TCSANOW, attrs)
-    os.chmod(slave_name, 0o660)
+    os.chmod(slave_name, 0o666)
 
     try:
         if LINK_PATH.exists() or LINK_PATH.is_symlink():

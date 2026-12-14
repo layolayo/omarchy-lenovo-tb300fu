@@ -117,7 +117,7 @@ diff --git a/drivers/iio/accel/mc3230.c b/drivers/iio/accel/mc3230.c
  
  	ret = mc3230_set_opcon(data, MC3230_MODE_OPCON_WAKE);
  	if (ret < 0)
-@@ -221,12 +257,14 @@ static DEFINE_SIMPLE_DEV_PM_OPS(mc3230_pm_ops, mc3230_suspend, mc3230_resume);
+@@ -221,13 +257,15 @@ static DEFINE_SIMPLE_DEV_PM_OPS(mc3230_pm_ops, mc3230_suspend, mc3230_resume);
  static const struct i2c_device_id mc3230_i2c_id[] = {
  	{ .name = "mc3230", .driver_data = (kernel_ulong_t)&mc3230_chip_info },
  	{ .name = "mc3510c", .driver_data = (kernel_ulong_t)&mc3510c_chip_info },
@@ -145,8 +145,8 @@ diff --git a/drivers/power/supply/bq256xx_charger.c b/drivers/power/supply/bq256
  #include <linux/types.h>
  #include <linux/usb/phy.h>
  #include <linux/device.h>
-@@ -73,6 +75,10 @@
- #define BQ256XX_WDT_BIT_SHIFT	4
+@@ -72,6 +74,10 @@
+ #define BQ25618_VBATREG_THRESH_uV	4300000
  
  #define BQ256XX_CHG_CONFIG_MASK		BIT(4)
 +#define BQ256XX_OTG_CONFIG_MASK		BIT(5)
@@ -156,7 +156,7 @@ diff --git a/drivers/power/supply/bq256xx_charger.c b/drivers/power/supply/bq256
 +static int bq256xx_register_otg_vbus(struct bq256xx_device *bq);
  
  #define BQ256XX_ITERM_MASK		GENMASK(3, 0)
-@@ -1918,12 +1921,84 @@ static int bq256xx_probe(struct i2c_client *client)
+@@ -1918,10 +1921,87 @@ static int bq256xx_probe(struct i2c_client *client)
  		return ret;
  	}
  
@@ -264,22 +264,32 @@ diff --git a/sound/soc/mediatek/mt6765/mt6765-mt6357.c b/sound/soc/mediatek/mt67
  };
  
  static int mt6765_mt6357_spk_event(struct snd_soc_dapm_widget *w,
-@@ -312,8 +315,29 @@ static int mt6765_mt6357_dev_probe(struct platform_device *pdev)
- 	snd_soc_card_set_drvdata(card, priv);
+@@ -199,11 +202,35 @@ static int mt6765_mt6357_late_probe(struct snd_soc_card *card)
+ static int mt6765_mt6357_late_probe(struct snd_soc_card *card)
+ {
+ 	struct snd_soc_dapm_context *dapm = snd_soc_card_to_dapm(card);
++	struct mt6765_mt6357_priv *priv = snd_soc_card_get_drvdata(card);
++	struct device *dev = card->dev;
++	int ret;
  
- 	ret = devm_snd_soc_register_card(dev, card);
--	if (ret)
-+	if (ret) {
- 		dev_err_probe(dev, ret, "failed to register card\n");
-+		goto err_put_nodes;
-+	}
-+
+ 	if (card->num_aux_devs)
+-		return snd_soc_dapm_add_routes(dapm, mt6765_mt6357_amp_routes,
+-					       ARRAY_SIZE(mt6765_mt6357_amp_routes));
++		ret = snd_soc_dapm_add_routes(dapm, mt6765_mt6357_amp_routes,
++					      ARRAY_SIZE(mt6765_mt6357_amp_routes));
++	else
++		ret = snd_soc_dapm_add_routes(dapm, mt6765_mt6357_lineout_routes,
++					      ARRAY_SIZE(mt6765_mt6357_lineout_routes));
++	if (ret)
++		return ret;
+ 
+-	return snd_soc_dapm_add_routes(dapm, mt6765_mt6357_lineout_routes,
+-				       ARRAY_SIZE(mt6765_mt6357_lineout_routes));
 +	if (of_property_present(dev->of_node, "hp-det-gpios")) {
 +		ret = snd_soc_card_jack_new(card, "Headphone Jack",
 +					    SND_JACK_HEADPHONE, &priv->hp_jack);
 +		if (ret) {
 +			dev_warn(dev, "failed to create Headphone Jack: %d\n", ret);
-+			ret = 0;
 +		} else {
 +			priv->hp_jack_gpio.gpiod_dev = dev;
 +			priv->hp_jack_gpio.name = "hp-det";
@@ -287,12 +297,10 @@ diff --git a/sound/soc/mediatek/mt6765/mt6765-mt6357.c b/sound/soc/mediatek/mt67
 +			priv->hp_jack_gpio.debounce_time = 200;
 +			ret = snd_soc_jack_add_gpios(&priv->hp_jack, 1,
 +						     &priv->hp_jack_gpio);
-+			if (ret) {
++			if (ret)
 +				dev_warn(dev, "failed to add hp-det gpio: %d\n", ret);
-+				ret = 0;
-+			}
 +		}
 +	}
- 
- err_put_nodes:
- 	of_node_put(amp_node);
++
++	return 0;
+ }

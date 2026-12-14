@@ -179,7 +179,7 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         self.usb_btns = {}
         for key, label in (("device", "Device"), ("host", "OTG Host"), ("none", "Auto")):
             b = Gtk.Button(label=label)
-            b.connect("clicked", lambda _b, r=key: (run_priv(["/usr/local/bin/tb300fu-usb-role", "set", r]), GLib.timeout_add(400, self._refresh)))
+            b.connect("clicked", lambda _b, r=key: (run_priv(["/usr/local/bin/tb300fu-usb-role", "set", r]), GLib.timeout_add(400, self._refresh_once)))
             usb_box.append(b)
             self.usb_btns[key] = b
         usb_role_row.add_suffix(usb_box)
@@ -196,9 +196,9 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         aud_route_row = Adw.ActionRow(title="Audio Output Route", subtitle="Manual speaker / wired headphone override")
         aud_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
         spk_btn = Gtk.Button(label="Speakers")
-        spk_btn.connect("clicked", lambda _b: (run_priv(["/usr/local/bin/toggle-headphones", "speakers"]), GLib.timeout_add(300, self._refresh)))
+        spk_btn.connect("clicked", lambda _b: (run_priv(["/usr/local/bin/toggle-headphones", "speakers"]), GLib.timeout_add(300, self._refresh_once)))
         hp_btn = Gtk.Button(label="3.5 mm Headphones")
-        hp_btn.connect("clicked", lambda _b: (run_priv(["/usr/local/bin/toggle-headphones", "headphones"]), GLib.timeout_add(300, self._refresh)))
+        hp_btn.connect("clicked", lambda _b: (run_priv(["/usr/local/bin/toggle-headphones", "headphones"]), GLib.timeout_add(300, self._refresh_once)))
         aud_box.append(spk_btn)
         aud_box.append(hp_btn)
         aud_route_row.add_suffix(aud_box)
@@ -246,9 +246,12 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
                     btn.set_active(key == cur_prof)
 
             # Sensors
-            ab_on = (AUTOBRIGHT_RUN.exists() and AUTOBRIGHT_RUN.read_text().strip() == "1") or (
-                AUTOBRIGHT_STATE.exists() and AUTOBRIGHT_STATE.read_text().strip() == "1"
-            )
+            if AUTOBRIGHT_RUN.exists():
+                ab_on = AUTOBRIGHT_RUN.read_text().strip() == "1"
+            elif AUTOBRIGHT_STATE.exists():
+                ab_on = AUTOBRIGHT_STATE.read_text().strip() == "1"
+            else:
+                ab_on = False
             self.autobright_row.set_active(ab_on)
             self.autorot_row.set_active(not ROT_LOCK.exists())
             lux_str, accel_str = read_iio_sensors()
@@ -282,23 +285,27 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
             self._updating = False
         return True
 
+    def _refresh_once(self):
+        self._refresh()
+        return False
+
     def _on_limit_toggled(self, btn, pct):
         if self._updating or not btn.get_active():
             return
         run_priv(["/usr/local/bin/tb300fu-charger-ctl", "set-limit", str(pct)])
-        GLib.timeout_add(300, self._refresh)
+        GLib.timeout_add(300, self._refresh_once)
 
     def _on_curr_toggled(self, btn, ma):
         if self._updating or not btn.get_active():
             return
         run_priv(["/usr/local/bin/tb300fu-charger-ctl", "set-current", str(ma)])
-        GLib.timeout_add(300, self._refresh)
+        GLib.timeout_add(300, self._refresh_once)
 
     def _on_profile_toggled(self, btn, profile):
         if self._updating or not btn.get_active():
             return
         run_priv(["/usr/local/bin/tb300fu-power-profile", "set", profile])
-        GLib.timeout_add(300, self._refresh)
+        GLib.timeout_add(300, self._refresh_once)
 
     def _on_autobright_toggled(self, row, _pspec):
         if self._updating:

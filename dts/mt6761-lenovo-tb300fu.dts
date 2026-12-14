@@ -1120,7 +1120,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&tb300fu_alsps_irq_pins>;
 		interrupt-parent = <&pio>;
-		interrupts = <6 IRQ_TYPE_LEVEL_LOW>;
+		interrupts = <6 IRQ_TYPE_EDGE_FALLING>;
 	};
 };
 
