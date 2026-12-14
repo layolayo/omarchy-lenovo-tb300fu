@@ -122,37 +122,31 @@
 
 		opp-900000000 {
 			opp-hz = /bits/ 64 <900000000>;
-			required-opps = <&dram_opp_low>;
 			opp-microvolt = <812500>;
 		};
 
 		opp-979000000 {
 			opp-hz = /bits/ 64 <979000000>;
-			required-opps = <&dram_opp_low>;
 			opp-microvolt = <812500>;
 		};
 
 		opp-1085000000 {
 			opp-hz = /bits/ 64 <1085000000>;
-			required-opps = <&dram_opp_low>;
 			opp-microvolt = <812500>;
 		};
 
 		opp-1218000000 {
 			opp-hz = /bits/ 64 <1218000000>;
-			required-opps = <&dram_opp_low>;
 			opp-microvolt = <812500>;
 		};
 
 		opp-1351000000 {
 			opp-hz = /bits/ 64 <1351000000>;
-			required-opps = <&dram_opp_low>;
 			opp-microvolt = <812500>;
 		};
 
 		opp-1484000000 {
 			opp-hz = /bits/ 64 <1484000000>;
-			required-opps = <&dram_opp_low>;
 			opp-microvolt = <812500>;
 		};
 
@@ -164,32 +158,27 @@
 
 		opp-1750000000 {
 			opp-hz = /bits/ 64 <1750000000>;
-			required-opps = <&dram_opp_high>;
 			opp-microvolt = <850000>;
 		};
 
 		opp-1803000000 {
 			opp-hz = /bits/ 64 <1803000000>;
-			required-opps = <&dram_opp_high>;
 			opp-microvolt = <893750>;
 		};
 
 		opp-1856000000 {
 			opp-hz = /bits/ 64 <1856000000>;
-			required-opps = <&dram_opp_high>;
 			opp-microvolt = <937500>;
 		};
 
 		opp-1909000000 {
 			opp-hz = /bits/ 64 <1909000000>;
-			required-opps = <&dram_opp_high>;
 			opp-microvolt = <975000>;
 		};
 
 		opp-1962000000 {
 			opp-hz = /bits/ 64 <1962000000>;
-			required-opps = <&dram_opp_high>;
-			opp-microvolt = <1018750>;
+			opp-microvolt = <1025000>;
 		};
 
 
@@ -204,67 +193,56 @@
 
 		opp-400000000 {
 			opp-hz = /bits/ 64 <400000000>;
-			required-opps = <&dram_opp_low>;
 			opp-microvolt = <812500>;
 		};
 
 		opp-501000000 {
 			opp-hz = /bits/ 64 <501000000>;
-			required-opps = <&dram_opp_low>;
 			opp-microvolt = <812500>;
 		};
 
 		opp-542000000 {
 			opp-hz = /bits/ 64 <542000000>;
-			required-opps = <&dram_opp_low>;
 			opp-microvolt = <812500>;
 		};
 
 		opp-643000000 {
 			opp-hz = /bits/ 64 <643000000>;
-			required-opps = <&dram_opp_low>;
 			opp-microvolt = <812500>;
 		};
 
 		opp-745000000 {
 			opp-hz = /bits/ 64 <745000000>;
-			required-opps = <&dram_opp_low>;
 			opp-microvolt = <812500>;
 		};
 
 		opp-846000000 {
 			opp-hz = /bits/ 64 <846000000>;
-			required-opps = <&dram_opp_low>;
 			opp-microvolt = <812500>;
 		};
 
 		opp-948000000 {
 			opp-hz = /bits/ 64 <948000000>;
-			required-opps = <&dram_opp_low>;
 			opp-microvolt = <812500>;
 		};
 
 		opp-1050000000 {
 			opp-hz = /bits/ 64 <1050000000>;
-			required-opps = <&dram_opp_low>;
 			opp-microvolt = <850000>;
 		};
 
 		opp-1114000000 {
 			opp-hz = /bits/ 64 <1114000000>;
-			required-opps = <&dram_opp_low>;
 			opp-microvolt = <893750>;
 		};
 
 		opp-1179000000 {
 			opp-hz = /bits/ 64 <1179000000>;
-			required-opps = <&dram_opp_low>;
 			opp-microvolt = <937500>;
 		};
 
 		opp-1244000000 {
 			opp-hz = /bits/ 64 <1244000000>;
-			required-opps = <&dram_opp_low>;
 			opp-microvolt = <975000>;
 		};
 
@@ -294,20 +272,17 @@
 
 		opp-1600000000 {
 			opp-hz = /bits/ 64 <1600000000>;
-			required-opps = <&dram_opp_high>;
 			opp-microvolt = <1200000>;
 		};
 
 		opp-1700000000 {
 			opp-hz = /bits/ 64 <1700000000>;
-			required-opps = <&dram_opp_high>;
 			opp-microvolt = <1200000>;
 			turbo-mode;
 		};
 
 		opp-1800000000 {
 			opp-hz = /bits/ 64 <1800000000>;
-			required-opps = <&dram_opp_high>;
 			opp-microvolt = <1200000>;
 			turbo-mode;
 		};
@@ -503,42 +478,6 @@
 		 <&topckgen CLK_TOP_ARMPLL_DIVIDER_PLL1_EN>;
 	clock-names = "cpu", "intermediate";
 	operating-points-v2 = <&cluster0_opp>;
-	proc-supply = <&mt6357_vproc_reg>;
-	sram-supply = <&mt6357_vsram_proc_reg>;
-};
-
-&cpu4 {
-	clocks = <&mcucfg CLK_MCU_MP1_SEL>,
-		 <&topckgen CLK_TOP_ARMPLL_DIVIDER_PLL1_EN>;
-	clock-names = "cpu", "intermediate";
-	operating-points-v2 = <&cluster1_opp>;
-	proc-supply = <&mt6357_vproc_reg>;
-	sram-supply = <&mt6357_vsram_proc_reg>;
-};
-
-&cpu5 {
-	clocks = <&mcucfg CLK_MCU_MP1_SEL>,
-		 <&topckgen CLK_TOP_ARMPLL_DIVIDER_PLL1_EN>;
-	clock-names = "cpu", "intermediate";
-	operating-points-v2 = <&cluster1_opp>;
-	proc-supply = <&mt6357_vproc_reg>;
-	sram-supply = <&mt6357_vsram_proc_reg>;
-};
-
-&cpu6 {
-	clocks = <&mcucfg CLK_MCU_MP1_SEL>,
-		 <&topckgen CLK_TOP_ARMPLL_DIVIDER_PLL1_EN>;
-	clock-names = "cpu", "intermediate";
-	operating-points-v2 = <&cluster1_opp>;
-	proc-supply = <&mt6357_vproc_reg>;
-	sram-supply = <&mt6357_vsram_proc_reg>;
-};
-
-&cpu7 {
-	clocks = <&mcucfg CLK_MCU_MP1_SEL>,
-		 <&topckgen CLK_TOP_ARMPLL_DIVIDER_PLL1_EN>;
-	clock-names = "cpu", "intermediate";
-	operating-points-v2 = <&cluster1_opp>;
 	proc-supply = <&mt6357_vproc_reg>;
 	sram-supply = <&mt6357_vsram_proc_reg>;
 };
@@ -1055,11 +994,6 @@
 	};
 };
 
-&cpu4 { status = "disabled"; };
-&cpu5 { status = "disabled"; };
-&cpu6 { status = "disabled"; };
-&cpu7 { status = "disabled"; };
-
 &apmixed {
 	compatible = "mediatek,mt6761-apmixedsys", "syscon";
 };
@@ -1173,4 +1107,26 @@
 &i2c3 {
 	clock-frequency = <400000>;
 	status = "okay";
+};
+
+&mcucfg {
+	compatible = "mediatek,mt6761-mcucfg", "syscon";
+};
+
+/delete-node/ &cpu4;
+/delete-node/ &cpu5;
+/delete-node/ &cpu6;
+/delete-node/ &cpu7;
+&{/cpus/cpu-map} {
+	/delete-node/ cluster1;
+};
+
+&{/thermal-zones/soc-thermal/cooling-maps/map0} {
+	cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+			 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+			 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+			 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+};
+&{/thermal-zones} {
+	/delete-node/ cpu-little-thermal;
 };
