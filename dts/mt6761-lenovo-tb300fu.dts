@@ -523,7 +523,7 @@
 		mediatek,long-press-mode = <1>;
 		power-off-time-sec = <0>;
 
-		/delete-node/ key-home;
+		
 	};
 
 	bat_gauge: gauge {
@@ -1129,4 +1129,13 @@
 };
 &{/thermal-zones} {
 	/delete-node/ cpu-little-thermal;
+};
+
+&mt6357_pmic {
+	keys {
+		key-home {
+			linux,keycodes = <KEY_VOLUMEDOWN>;
+			status = "okay";
+		};
+	};
 };
