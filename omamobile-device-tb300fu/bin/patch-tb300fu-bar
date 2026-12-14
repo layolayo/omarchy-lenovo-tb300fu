@@ -46,14 +46,22 @@ if "wiredHeadphones" not in text:
     onFileChanged: reload()
   }
 
-  readonly property bool headphonesActive: {
-    if (root.wiredHeadphones) return true
+  readonly property bool btHeadphonesActive: {
     var sink = Pipewire.defaultAudioSink
     if (!sink) return false
     var name = String(sink.name || "").toLowerCase()
     var desc = String(sink.description || "").toLowerCase()
     return name.indexOf("bluez") !== -1 || desc.indexOf("headphone") !== -1 || desc.indexOf("headset") !== -1
-  }"""
+  }
+
+  onBtHeadphonesActiveChanged: {
+    if (!btHeadphonesActive && root.wiredHeadphones) {
+      root.wiredHeadphones = false
+      Quickshell.execDetached(["/usr/local/bin/toggle-headphones", "speakers"])
+    }
+  }
+
+  readonly property bool headphonesActive: root.wiredHeadphones || root.btHeadphonesActive"""
     if old_bt in text:
         text = text.replace(old_bt, new_bt, 1)
         changed = True
@@ -81,8 +89,10 @@ if "wiredHeadphones" not in text:
           var ax = audioOutGlyph.mapToItem(touch, audioOutGlyph.width / 2, 0).x
           if (Math.abs(mouse.x - ax) <= Style.space(44)) {
             pulled = true
-            root.wiredHeadphones = !root.wiredHeadphones
-            Quickshell.execDetached(["/usr/local/bin/toggle-headphones", root.wiredHeadphones ? "headphones" : "speakers"])
+            if (!root.btHeadphonesActive) {
+              root.wiredHeadphones = !root.wiredHeadphones
+              Quickshell.execDetached(["/usr/local/bin/toggle-headphones", root.wiredHeadphones ? "headphones" : "speakers"])
+            }
           }
         }"""
     if old_press in text:
