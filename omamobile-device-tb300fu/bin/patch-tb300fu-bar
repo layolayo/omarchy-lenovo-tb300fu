@@ -64,9 +64,30 @@ if "wiredHeadphones" not in text:
           }"""
     new_dnd = old_dnd + """
 
-          StatusGlyph {
-            visible: root.headphonesActive
-            text: "󰋋"
+          Item {
+            anchors.verticalCenter: parent.verticalCenter
+            implicitWidth: audioOutGlyph.implicitWidth
+            implicitHeight: barWindow.height
+
+            StatusGlyph {
+              id: audioOutGlyph
+              text: root.headphonesActive ? "󰋋" : "󰕾"
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              anchors.leftMargin: -Style.space(8)
+              anchors.rightMargin: -Style.space(8)
+              property real pressY: 0
+              property bool pulled: false
+              onPressed: function(mouse) { pressY = mouse.y; pulled = false }
+              onPositionChanged: function(mouse) {
+                if (!pulled && mouse.y - pressY > Style.space(14)) { pulled = true; root.openQuickSettings() }
+              }
+              onClicked: if (!pulled) Quickshell.execDetached(["/usr/local/bin/toggle-headphones"])
+              Component.onCompleted: root.clickTargets = root.clickTargets.concat([this])
+              Component.onDestruction: root.clickTargets = root.clickTargets.filter(function(t) { return t !== this }, this)
+            }
           }"""
     if old_dnd in text:
         text = text.replace(old_dnd, new_dnd, 1)
