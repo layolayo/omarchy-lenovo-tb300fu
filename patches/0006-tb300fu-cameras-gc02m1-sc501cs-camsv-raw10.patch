@@ -1,0 +1,1254 @@
+COPYING
+CREDITS
+Documentation
+Kbuild
+Kconfig
+LICENSES
+MAINTAINERS
+Makefile
+README
+arch
+block
+certs
+crypto
+drivers
+firmware
+fs
+include
+init
+io_uring
+ipc
+kernel
+lib
+mm
+net
+rust
+samples
+scripts
+security
+sound
+tools
+usr
+virt
+diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+index 5c52007f9..27cf84220 100644
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -1814,3 +1814,21 @@ config VIDEO_MAX96717
+ endmenu
+ 
+ endif # VIDEO_DEV
++
++config VIDEO_GC02M1
++	tristate "GalaxyCore GC02M1 sensor support"
++	depends on I2C && VIDEO_DEV
++	select MEDIA_CONTROLLER
++	select VIDEO_V4L2_SUBDEV_API
++	select V4L2_FWNODE
++	help
++	  GalaxyCore GC02M1 2MP MIPI CSI-2 image sensor driver.
++
++config VIDEO_SC501CS
++	tristate "SmartSens SC501CS sensor support"
++	depends on I2C && VIDEO_DEV
++	select MEDIA_CONTROLLER
++	select VIDEO_V4L2_SUBDEV_API
++	select V4L2_FWNODE
++	help
++	  SmartSens SC501CS 5MP MIPI CSI-2 image sensor driver.
+diff --git a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
+index d04bd5724..03c153dc0 100644
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -174,3 +174,5 @@ obj-$(CONFIG_VIDEO_VPX3220) += vpx3220.o
+ obj-$(CONFIG_VIDEO_WM8739) += wm8739.o
+ obj-$(CONFIG_VIDEO_WM8775) += wm8775.o
+ obj-$(CONFIG_VIDEO_INTEL_CVS) += cvs/
++obj-$(CONFIG_VIDEO_GC02M1) += gc02m1.o
++obj-$(CONFIG_VIDEO_SC501CS) += sc501cs.o
+diff --git a/drivers/media/i2c/gc02m1.c b/drivers/media/i2c/gc02m1.c
+new file mode 100644
+index 000000000..b865fc5f2
+--- /dev/null
++++ b/drivers/media/i2c/gc02m1.c
+@@ -0,0 +1,610 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * GalaxyCore GC02M1 2MP (1600x1200) 1-lane MIPI CSI-2 image sensor driver
++ */
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <linux/regulator/consumer.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-fwnode.h>
++
++#define GC02M1_CHIP_ID		0x02e0
++#define GC02M1_WIDTH		1600
++#define GC02M1_HEIGHT		1200
++#define GC02M1_PIXEL_RATE	84000000ULL
++#define GC02M1_LINK_FREQ	336000000LL
++
++struct gc02m1_reg {
++	u8 addr;
++	u8 val;
++};
++
++static const struct gc02m1_reg gc02m1_init_regs[] = {
++	{ 0xfc, 0x01 },
++	{ 0xf4, 0x41 },
++	{ 0xf5, 0xe3 },
++	{ 0xf6, 0x44 },
++	{ 0xf8, 0x38 },
++	{ 0xf9, 0x82 },
++	{ 0xfa, 0x00 },
++	{ 0xfd, 0x80 },
++	{ 0xfc, 0x81 },
++	{ 0xfe, 0x03 },
++	{ 0x01, 0x0b },
++	{ 0xf7, 0x01 },
++	{ 0xfc, 0x80 },
++	{ 0xfc, 0x80 },
++	{ 0xfc, 0x80 },
++	{ 0xfc, 0x8e },
++	{ 0xfe, 0x00 },
++	{ 0x87, 0x09 },
++	{ 0xee, 0x72 },
++	{ 0xfe, 0x01 },
++	{ 0x8c, 0x90 },
++	{ 0xfe, 0x00 },
++	{ 0x90, 0x00 },
++	{ 0x03, 0x04 },
++	{ 0x04, 0x7d },
++	{ 0x41, 0x04 },
++	{ 0x42, 0xf4 },
++	{ 0x05, 0x04 },
++	{ 0x06, 0x48 },
++	{ 0x07, 0x00 },
++	{ 0x08, 0x18 },
++	{ 0x9d, 0x18 },
++	{ 0x09, 0x00 },
++	{ 0x0a, 0x02 },
++	{ 0x0d, 0x04 },
++	{ 0x0e, 0xbc },
++	{ 0x17, 0x83 },
++	{ 0x19, 0x04 },
++	{ 0x24, 0x00 },
++	{ 0x56, 0x20 },
++	{ 0x5b, 0x00 },
++	{ 0x5e, 0x01 },
++	{ 0x21, 0x3c },
++	{ 0x44, 0x20 },
++	{ 0xcc, 0x01 },
++	{ 0x1a, 0x04 },
++	{ 0x1f, 0x11 },
++	{ 0x27, 0x30 },
++	{ 0x2b, 0x00 },
++	{ 0x33, 0x00 },
++	{ 0x53, 0x90 },
++	{ 0xe6, 0x50 },
++	{ 0x39, 0x07 },
++	{ 0x43, 0x04 },
++	{ 0x46, 0x4a },
++	{ 0x7c, 0xa0 },
++	{ 0xd0, 0xbe },
++	{ 0xd1, 0x60 },
++	{ 0xd2, 0x40 },
++	{ 0xd3, 0xf3 },
++	{ 0xde, 0x1d },
++	{ 0xcd, 0x05 },
++	{ 0xce, 0x6f },
++	{ 0xfc, 0x88 },
++	{ 0xfe, 0x10 },
++	{ 0xfe, 0x00 },
++	{ 0xfc, 0x8e },
++	{ 0xfe, 0x00 },
++	{ 0xfe, 0x00 },
++	{ 0xfe, 0x00 },
++	{ 0xfe, 0x00 },
++	{ 0xfc, 0x88 },
++	{ 0xfe, 0x10 },
++	{ 0xfe, 0x00 },
++	{ 0xfc, 0x8e },
++	{ 0xfe, 0x04 },
++	{ 0xe0, 0x01 },
++	{ 0xfe, 0x00 },
++	{ 0xfe, 0x01 },
++	{ 0x53, 0x54 },
++	{ 0x87, 0x53 },
++	{ 0x89, 0x03 },
++	{ 0xfe, 0x00 },
++	{ 0xb0, 0x74 },
++	{ 0xb1, 0x04 },
++	{ 0xb2, 0x00 },
++	{ 0xb6, 0x00 },
++	{ 0xfe, 0x04 },
++	{ 0xd8, 0x00 },
++	{ 0xc0, 0x40 },
++	{ 0xc0, 0x00 },
++	{ 0xc0, 0x00 },
++	{ 0xc0, 0x00 },
++	{ 0xc0, 0x60 },
++	{ 0xc0, 0x00 },
++	{ 0xc0, 0xc0 },
++	{ 0xc0, 0x2a },
++	{ 0xc0, 0x80 },
++	{ 0xc0, 0x00 },
++	{ 0xc0, 0x00 },
++	{ 0xc0, 0x40 },
++	{ 0xc0, 0xa0 },
++	{ 0xc0, 0x00 },
++	{ 0xc0, 0x90 },
++	{ 0xc0, 0x19 },
++	{ 0xc0, 0xc0 },
++	{ 0xc0, 0x00 },
++	{ 0xc0, 0xd0 },
++	{ 0xc0, 0x2f },
++	{ 0xc0, 0xe0 },
++	{ 0xc0, 0x00 },
++	{ 0xc0, 0x90 },
++	{ 0xc0, 0x39 },
++	{ 0xc0, 0x00 },
++	{ 0xc0, 0x01 },
++	{ 0xc0, 0x20 },
++	{ 0xc0, 0x04 },
++	{ 0xc0, 0x20 },
++	{ 0xc0, 0x01 },
++	{ 0xc0, 0xe0 },
++	{ 0xc0, 0x0f },
++	{ 0xc0, 0x40 },
++	{ 0xc0, 0x01 },
++	{ 0xc0, 0xe0 },
++	{ 0xc0, 0x1a },
++	{ 0xc0, 0x60 },
++	{ 0xc0, 0x01 },
++	{ 0xc0, 0x20 },
++	{ 0xc0, 0x25 },
++	{ 0xc0, 0x80 },
++	{ 0xc0, 0x01 },
++	{ 0xc0, 0xa0 },
++	{ 0xc0, 0x2c },
++	{ 0xc0, 0xa0 },
++	{ 0xc0, 0x01 },
++	{ 0xc0, 0xe0 },
++	{ 0xc0, 0x32 },
++	{ 0xc0, 0xc0 },
++	{ 0xc0, 0x01 },
++	{ 0xc0, 0x20 },
++	{ 0xc0, 0x38 },
++	{ 0xc0, 0xe0 },
++	{ 0xc0, 0x01 },
++	{ 0xc0, 0x60 },
++	{ 0xc0, 0x3c },
++	{ 0xc0, 0x00 },
++	{ 0xc0, 0x02 },
++	{ 0xc0, 0xa0 },
++	{ 0xc0, 0x40 },
++	{ 0xc0, 0x80 },
++	{ 0xc0, 0x02 },
++	{ 0xc0, 0x18 },
++	{ 0xc0, 0x5c },
++	{ 0xfe, 0x00 },
++	{ 0x9f, 0x10 },
++	{ 0xfe, 0x00 },
++	{ 0x26, 0x20 },
++	{ 0xfe, 0x01 },
++	{ 0x40, 0x22 },
++	{ 0x46, 0x7f },
++	{ 0x49, 0x0f },
++	{ 0x4a, 0xf0 },
++	{ 0xfe, 0x04 },
++	{ 0x14, 0x80 },
++	{ 0x15, 0x80 },
++	{ 0x16, 0x80 },
++	{ 0x17, 0x80 },
++	{ 0xfe, 0x01 },
++	{ 0x41, 0x20 },
++	{ 0x4c, 0x00 },
++	{ 0x4d, 0x0c },
++	{ 0x44, 0x08 },
++	{ 0x48, 0x03 },
++	{ 0xfe, 0x01 },
++	{ 0x90, 0x01 },
++	{ 0x91, 0x00 },
++	{ 0x92, 0x06 },
++	{ 0x93, 0x00 },
++	{ 0x94, 0x06 },
++	{ 0x95, 0x04 },
++	{ 0x96, 0xb0 },
++	{ 0x97, 0x06 },
++	{ 0x98, 0x40 },
++	{ 0xfe, 0x03 },
++	{ 0x01, 0x23 },
++	{ 0x03, 0xce },
++	{ 0x04, 0x48 },
++	{ 0x15, 0x00 },
++	{ 0x21, 0x10 },
++	{ 0x22, 0x05 },
++	{ 0x23, 0x20 },
++	{ 0x25, 0x20 },
++	{ 0x26, 0x08 },
++	{ 0x29, 0x06 },
++	{ 0x2a, 0x0a },
++	{ 0x2b, 0x08 },
++	{ 0xfe, 0x01 },
++	{ 0x8c, 0x10 },
++	{ 0xfe, 0x00 },
++	{ 0x3e, 0x00 },
++};
++
++static const s64 gc02m1_link_freqs[] = { GC02M1_LINK_FREQ };
++static const char * const gc02m1_supply_names[] = { "vdda", "vddd", "vddio" };
++
++struct gc02m1 {
++	struct i2c_client *client;
++	struct v4l2_subdev sd;
++	struct media_pad pad;
++	struct v4l2_ctrl_handler ctrl_handler;
++	struct clk *xclk;
++	struct regulator_bulk_data supplies[ARRAY_SIZE(gc02m1_supply_names)];
++	struct gpio_desc *reset_gpio;
++	struct gpio_desc *pwdn_gpio;
++	struct mutex lock;
++	bool streaming;
++};
++
++static inline struct gc02m1 *to_gc02m1(struct v4l2_subdev *sd)
++{
++	return container_of(sd, struct gc02m1, sd);
++}
++
++static int gc02m1_write_reg(struct i2c_client *client, u8 reg, u8 val)
++{
++	u8 buf[2] = { reg, val };
++	int ret = i2c_master_send(client, buf, 2);
++	return ret == 2 ? 0 : (ret < 0 ? ret : -EIO);
++}
++
++static int gc02m1_read_reg(struct i2c_client *client, u8 reg, u8 *val)
++{
++	struct i2c_msg msgs[2] = {
++		{ .addr = client->addr, .flags = 0, .len = 1, .buf = &reg },
++		{ .addr = client->addr, .flags = I2C_M_RD, .len = 1, .buf = val },
++	};
++	int ret = i2c_transfer(client->adapter, msgs, 2);
++	return ret == 2 ? 0 : (ret < 0 ? ret : -EIO);
++}
++
++static int gc02m1_power_on(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct gc02m1 *gc = to_gc02m1(sd);
++	int ret;
++
++	ret = regulator_bulk_enable(ARRAY_SIZE(gc->supplies), gc->supplies);
++	if (ret)
++		return ret;
++	usleep_range(5000, 8000);
++	ret = clk_prepare_enable(gc->xclk);
++	if (ret) {
++		regulator_bulk_disable(ARRAY_SIZE(gc->supplies), gc->supplies);
++		return ret;
++	}
++	usleep_range(2000, 4000);
++	if (gc->pwdn_gpio) {
++		gpiod_set_value_cansleep(gc->pwdn_gpio, 0);
++		usleep_range(5000, 8000);
++	}
++	if (gc->reset_gpio)
++		gpiod_set_value_cansleep(gc->reset_gpio, 0);
++	usleep_range(20000, 25000);
++	return 0;
++}
++
++static int gc02m1_power_off(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct gc02m1 *gc = to_gc02m1(sd);
++
++	if (gc->reset_gpio)
++		gpiod_set_value_cansleep(gc->reset_gpio, 1);
++	if (gc->pwdn_gpio)
++		gpiod_set_value_cansleep(gc->pwdn_gpio, 1);
++	clk_disable_unprepare(gc->xclk);
++	regulator_bulk_disable(ARRAY_SIZE(gc->supplies), gc->supplies);
++	return 0;
++}
++
++static int gc02m1_set_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct gc02m1 *gc = container_of(ctrl->handler, struct gc02m1, ctrl_handler);
++	int ret = 0;
++
++	if (!pm_runtime_get_if_in_use(&gc->client->dev))
++		return 0;
++
++	switch (ctrl->id) {
++	case V4L2_CID_EXPOSURE:
++		ret = gc02m1_write_reg(gc->client, 0xfe, 0x00);
++		if (!ret)
++			ret = gc02m1_write_reg(gc->client, 0x03, (ctrl->val >> 8) & 0x3f);
++		if (!ret)
++			ret = gc02m1_write_reg(gc->client, 0x04, ctrl->val & 0xff);
++		break;
++	case V4L2_CID_ANALOGUE_GAIN:
++		ret = gc02m1_write_reg(gc->client, 0xfe, 0x00);
++		if (!ret)
++			ret = gc02m1_write_reg(gc->client, 0xb6, ctrl->val & 0x0f);
++		break;
++	default:
++		break;
++	}
++
++	pm_runtime_put(&gc->client->dev);
++	return ret;
++}
++
++static const struct v4l2_ctrl_ops gc02m1_ctrl_ops = {
++	.s_ctrl = gc02m1_set_ctrl,
++};
++
++static int gc02m1_s_stream(struct v4l2_subdev *sd, int enable)
++{
++	struct gc02m1 *gc = to_gc02m1(sd);
++	int i, ret = 0;
++
++	mutex_lock(&gc->lock);
++	if (gc->streaming == !!enable) {
++		mutex_unlock(&gc->lock);
++		return 0;
++	}
++
++	if (enable) {
++		ret = pm_runtime_resume_and_get(&gc->client->dev);
++		if (ret < 0)
++			goto unlock;
++		for (i = 0; i < ARRAY_SIZE(gc02m1_init_regs); i++) {
++			ret = gc02m1_write_reg(gc->client, gc02m1_init_regs[i].addr,
++					       gc02m1_init_regs[i].val);
++			if (ret)
++				goto err_pm;
++		}
++		ret = __v4l2_ctrl_handler_setup(&gc->ctrl_handler);
++		if (ret)
++			goto err_pm;
++		ret = gc02m1_write_reg(gc->client, 0xfe, 0x00);
++		if (!ret)
++			ret = gc02m1_write_reg(gc->client, 0x3e, 0x90);
++		if (ret)
++			goto err_pm;
++	} else {
++		gc02m1_write_reg(gc->client, 0xfe, 0x00);
++		gc02m1_write_reg(gc->client, 0x3e, 0x00);
++		pm_runtime_put(&gc->client->dev);
++	}
++
++	gc->streaming = !!enable;
++	mutex_unlock(&gc->lock);
++	return 0;
++
++err_pm:
++	pm_runtime_put(&gc->client->dev);
++unlock:
++	mutex_unlock(&gc->lock);
++	return ret;
++}
++
++static void gc02m1_fill_fmt(struct v4l2_mbus_framefmt *fmt)
++{
++	fmt->width = GC02M1_WIDTH;
++	fmt->height = GC02M1_HEIGHT;
++	fmt->code = MEDIA_BUS_FMT_SRGGB8_1X8;
++	fmt->field = V4L2_FIELD_NONE;
++	fmt->colorspace = V4L2_COLORSPACE_RAW;
++}
++
++static int gc02m1_init_state(struct v4l2_subdev *sd, struct v4l2_subdev_state *state)
++{
++	gc02m1_fill_fmt(v4l2_subdev_state_get_format(state, 0));
++	return 0;
++}
++
++static int gc02m1_enum_mbus_code(struct v4l2_subdev *sd, struct v4l2_subdev_state *state,
++				 struct v4l2_subdev_mbus_code_enum *code)
++{
++	if (code->index > 0)
++		return -EINVAL;
++	code->code = MEDIA_BUS_FMT_SRGGB8_1X8;
++	return 0;
++}
++
++static int gc02m1_enum_frame_size(struct v4l2_subdev *sd, struct v4l2_subdev_state *state,
++				  struct v4l2_subdev_frame_size_enum *fse)
++{
++	if (fse->index > 0 || fse->code != MEDIA_BUS_FMT_SRGGB8_1X8)
++		return -EINVAL;
++	fse->min_width = fse->max_width = GC02M1_WIDTH;
++	fse->min_height = fse->max_height = GC02M1_HEIGHT;
++	return 0;
++}
++
++static int gc02m1_set_fmt(struct v4l2_subdev *sd, struct v4l2_subdev_state *state,
++			  struct v4l2_subdev_format *fmt)
++{
++	gc02m1_fill_fmt(&fmt->format);
++	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
++	return 0;
++}
++
++static const struct v4l2_subdev_video_ops gc02m1_video_ops = {
++	.s_stream = gc02m1_s_stream,
++};
++
++static int gc02m1_get_selection(struct v4l2_subdev *sd, struct v4l2_subdev_state *state,
++				struct v4l2_subdev_selection *sel)
++{
++	switch (sel->target) {
++	case V4L2_SEL_TGT_CROP:
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++	case V4L2_SEL_TGT_NATIVE_SIZE:
++		sel->r.left = 0;
++		sel->r.top = 0;
++		sel->r.width = GC02M1_WIDTH;
++		sel->r.height = GC02M1_HEIGHT;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static const struct v4l2_subdev_pad_ops gc02m1_pad_ops = {
++	.enum_mbus_code = gc02m1_enum_mbus_code,
++	.enum_frame_size = gc02m1_enum_frame_size,
++	.get_fmt = v4l2_subdev_get_fmt,
++	.set_fmt = gc02m1_set_fmt,
++	.get_selection = gc02m1_get_selection,
++};
++
++static const struct v4l2_subdev_ops gc02m1_subdev_ops = {
++	.video = &gc02m1_video_ops,
++	.pad = &gc02m1_pad_ops,
++};
++
++static const struct v4l2_subdev_internal_ops gc02m1_internal_ops = {
++	.init_state = gc02m1_init_state,
++};
++
++static int gc02m1_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct gc02m1 *gc;
++	struct v4l2_ctrl *ctrl;
++	u8 id_h = 0, id_l = 0;
++	u16 chip_id;
++	int i, ret;
++
++	gc = devm_kzalloc(dev, sizeof(*gc), GFP_KERNEL);
++	if (!gc)
++		return -ENOMEM;
++
++	gc->client = client;
++	mutex_init(&gc->lock);
++
++	gc->xclk = devm_clk_get(dev, NULL);
++	if (IS_ERR(gc->xclk))
++		return dev_err_probe(dev, PTR_ERR(gc->xclk), "failed to get xclk\n");
++
++	for (i = 0; i < ARRAY_SIZE(gc02m1_supply_names); i++)
++		gc->supplies[i].supply = gc02m1_supply_names[i];
++	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(gc->supplies), gc->supplies);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get regulators\n");
++
++	gc->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(gc->reset_gpio))
++		return PTR_ERR(gc->reset_gpio);
++	gc->pwdn_gpio = devm_gpiod_get_optional(dev, "shutdown", GPIOD_OUT_HIGH);
++	if (IS_ERR(gc->pwdn_gpio))
++		return PTR_ERR(gc->pwdn_gpio);
++
++	v4l2_i2c_subdev_init(&gc->sd, client, &gc02m1_subdev_ops);
++	gc->sd.internal_ops = &gc02m1_internal_ops;
++	gc->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	gc->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
++
++	ret = gc02m1_power_on(dev);
++	if (ret)
++		return ret;
++
++	ret = gc02m1_read_reg(client, 0xf0, &id_h);
++	if (!ret)
++		ret = gc02m1_read_reg(client, 0xf1, &id_l);
++	chip_id = ((u16)id_h << 8) | id_l;
++	if (ret || chip_id != GC02M1_CHIP_ID) {
++		dev_err(dev, "chip id mismatch: got 0x%04x (ret=%d)\n", chip_id, ret);
++		gc02m1_power_off(dev);
++		return -ENODEV;
++	}
++	dev_info(dev, "GalaxyCore GC02M1 detected (id=0x%04x)\n", chip_id);
++
++	v4l2_ctrl_handler_init(&gc->ctrl_handler, 6);
++	ctrl = v4l2_ctrl_new_int_menu(&gc->ctrl_handler, &gc02m1_ctrl_ops,
++				      V4L2_CID_LINK_FREQ, 0, 0, gc02m1_link_freqs);
++	if (ctrl)
++		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++	v4l2_ctrl_new_std(&gc->ctrl_handler, &gc02m1_ctrl_ops,
++			  V4L2_CID_PIXEL_RATE, GC02M1_PIXEL_RATE, GC02M1_PIXEL_RATE,
++			  1, GC02M1_PIXEL_RATE);
++	v4l2_ctrl_new_std(&gc->ctrl_handler, &gc02m1_ctrl_ops,
++			  V4L2_CID_EXPOSURE, 4, 1260, 1, 600);
++	v4l2_ctrl_new_std(&gc->ctrl_handler, &gc02m1_ctrl_ops,
++			  V4L2_CID_ANALOGUE_GAIN, 0, 15, 1, 4);
++	ctrl = v4l2_ctrl_new_std(&gc->ctrl_handler, &gc02m1_ctrl_ops,
++				 V4L2_CID_HBLANK, 592, 592, 1, 592);
++	if (ctrl)
++		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++	v4l2_ctrl_new_std(&gc->ctrl_handler, &gc02m1_ctrl_ops,
++			  V4L2_CID_VBLANK, 76, 4096, 1, 76);
++	if (gc->ctrl_handler.error) {
++		ret = gc->ctrl_handler.error;
++		goto err_ctrl;
++	}
++	gc->sd.ctrl_handler = &gc->ctrl_handler;
++
++	gc->pad.flags = MEDIA_PAD_FL_SOURCE;
++	ret = media_entity_pads_init(&gc->sd.entity, 1, &gc->pad);
++	if (ret)
++		goto err_ctrl;
++
++	ret = v4l2_subdev_init_finalize(&gc->sd);
++	if (ret)
++		goto err_entity;
++
++	pm_runtime_set_active(dev);
++	pm_runtime_enable(dev);
++	pm_runtime_idle(dev);
++
++	ret = v4l2_async_register_subdev_sensor(&gc->sd);
++	if (ret)
++		goto err_pm;
++
++	return 0;
++
++err_pm:
++	pm_runtime_disable(dev);
++	v4l2_subdev_cleanup(&gc->sd);
++err_entity:
++	media_entity_cleanup(&gc->sd.entity);
++err_ctrl:
++	v4l2_ctrl_handler_free(&gc->ctrl_handler);
++	gc02m1_power_off(dev);
++	return ret;
++}
++
++static void gc02m1_remove(struct i2c_client *client)
++{
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct gc02m1 *gc = to_gc02m1(sd);
++
++	v4l2_async_unregister_subdev(sd);
++	v4l2_subdev_cleanup(sd);
++	media_entity_cleanup(&sd->entity);
++	v4l2_ctrl_handler_free(&gc->ctrl_handler);
++	pm_runtime_disable(&client->dev);
++	if (!pm_runtime_status_suspended(&client->dev))
++		gc02m1_power_off(&client->dev);
++	pm_runtime_set_suspended(&client->dev);
++}
++
++static DEFINE_RUNTIME_DEV_PM_OPS(gc02m1_pm_ops, gc02m1_power_off, gc02m1_power_on, NULL);
++
++static const struct of_device_id gc02m1_of_match[] = {
++	{ .compatible = "galaxycore,gc02m1" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, gc02m1_of_match);
++
++static struct i2c_driver gc02m1_i2c_driver = {
++	.driver = {
++		.name = "gc02m1",
++		.pm = pm_ptr(&gc02m1_pm_ops),
++		.of_match_table = gc02m1_of_match,
++	},
++	.probe = gc02m1_probe,
++	.remove = gc02m1_remove,
++};
++module_i2c_driver(gc02m1_i2c_driver);
++
++MODULE_DESCRIPTION("GalaxyCore GC02M1 sensor driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/media/i2c/sc501cs.c b/drivers/media/i2c/sc501cs.c
+new file mode 100644
+index 000000000..15f92714e
+--- /dev/null
++++ b/drivers/media/i2c/sc501cs.c
+@@ -0,0 +1,549 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * SmartSens SC501CS 5MP (2592x1944) 2-lane MIPI CSI-2 image sensor driver
++ */
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <linux/regulator/consumer.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-fwnode.h>
++
++#define SC501CS_CHIP_ID_1	0xee27
++#define SC501CS_CHIP_ID_2	0xee45
++#define SC501CS_WIDTH		2592
++#define SC501CS_HEIGHT		1944
++#define SC501CS_PIXEL_RATE	90000000ULL
++#define SC501CS_LINK_FREQ	225000000LL
++
++struct sc501cs_reg {
++	u16 addr;
++	u8 val;
++};
++
++static const struct sc501cs_reg sc501cs_init_regs[] = {
++	{ 0x36e9, 0x80 },
++	{ 0x37f9, 0x80 },
++	{ 0x36e9, 0x23 },
++	{ 0x37f9, 0x23 },
++	{ 0x301f, 0x01 },
++	{ 0x3253, 0x10 },
++	{ 0x3301, 0x12 },
++	{ 0x3306, 0x38 },
++	{ 0x330b, 0xa8 },
++	{ 0x3333, 0x10 },
++	{ 0x3364, 0x56 },
++	{ 0x3390, 0x0b },
++	{ 0x3391, 0x0f },
++	{ 0x3392, 0x1f },
++	{ 0x3393, 0x20 },
++	{ 0x3394, 0x40 },
++	{ 0x3395, 0x58 },
++	{ 0x33b3, 0x40 },
++	{ 0x349f, 0x1e },
++	{ 0x34a6, 0x09 },
++	{ 0x34a7, 0x0f },
++	{ 0x34a8, 0x38 },
++	{ 0x34a9, 0x28 },
++	{ 0x34f8, 0x1f },
++	{ 0x34f9, 0x28 },
++	{ 0x3630, 0xa0 },
++	{ 0x3633, 0x43 },
++	{ 0x3637, 0x45 },
++	{ 0x363c, 0xc1 },
++	{ 0x3651, 0x9f },
++	{ 0x3670, 0x4a },
++	{ 0x3674, 0xc0 },
++	{ 0x3675, 0xa8 },
++	{ 0x3676, 0xac },
++	{ 0x367c, 0x08 },
++	{ 0x367d, 0x0b },
++	{ 0x3690, 0x53 },
++	{ 0x3691, 0x53 },
++	{ 0x3692, 0x63 },
++	{ 0x3698, 0x85 },
++	{ 0x3699, 0x8c },
++	{ 0x369a, 0x9b },
++	{ 0x369b, 0xb8 },
++	{ 0x369c, 0x0f },
++	{ 0x369d, 0x1f },
++	{ 0x36a2, 0x09 },
++	{ 0x36a3, 0x0b },
++	{ 0x36a4, 0x0f },
++	{ 0x36b0, 0x4c },
++	{ 0x36b1, 0xd8 },
++	{ 0x36b2, 0x01 },
++	{ 0x3722, 0x03 },
++	{ 0x3724, 0xa1 },
++	{ 0x3903, 0xa0 },
++	{ 0x3905, 0x4c },
++	{ 0x391d, 0x04 },
++	{ 0x3926, 0x21 },
++	{ 0x393f, 0x80 },
++	{ 0x3940, 0x80 },
++	{ 0x3941, 0x00 },
++	{ 0x3942, 0x7f },
++	{ 0x3943, 0x7f },
++	{ 0x3e00, 0x00 },
++	{ 0x3e01, 0xf9 },
++	{ 0x3e02, 0x60 },
++	{ 0x4402, 0x02 },
++	{ 0x4403, 0x0a },
++	{ 0x4404, 0x1c },
++	{ 0x4405, 0x24 },
++	{ 0x440c, 0x2e },
++	{ 0x440d, 0x2e },
++	{ 0x440e, 0x22 },
++	{ 0x440f, 0x39 },
++	{ 0x4424, 0x01 },
++	{ 0x4509, 0x30 },
++	{ 0x450d, 0x18 },
++	{ 0x5000, 0x0e },
++	{ 0x5780, 0x76 },
++	{ 0x5787, 0x08 },
++	{ 0x5788, 0x07 },
++	{ 0x5789, 0x02 },
++	{ 0x5799, 0x46 },
++	{ 0x579a, 0x77 },
++	{ 0x57d9, 0x00 },
++	{ 0x5ae0, 0xfe },
++	{ 0x5ae1, 0x40 },
++	{ 0x5ae2, 0x38 },
++	{ 0x5ae3, 0x30 },
++	{ 0x5ae4, 0x0c },
++	{ 0x5ae5, 0x38 },
++	{ 0x5ae6, 0x30 },
++	{ 0x5ae7, 0x28 },
++	{ 0x5ae8, 0x3f },
++	{ 0x5ae9, 0x34 },
++	{ 0x5aea, 0x2c },
++	{ 0x5aeb, 0x3f },
++	{ 0x5aec, 0x34 },
++	{ 0x5aed, 0x2c },
++	{ 0x5aee, 0xfe },
++	{ 0x5aef, 0x40 },
++	{ 0x5af0, 0x00 },
++	{ 0x5af4, 0x38 },
++	{ 0x5af5, 0x30 },
++	{ 0x5af6, 0x28 },
++	{ 0x5af7, 0x38 },
++	{ 0x5af8, 0x30 },
++	{ 0x5af9, 0x28 },
++	{ 0x5afa, 0x3f },
++	{ 0x5afb, 0x34 },
++	{ 0x5afc, 0x2c },
++	{ 0x5afd, 0x3f },
++	{ 0x5afe, 0x34 },
++	{ 0x5aff, 0x2c },
++	{ 0x3221, 0x66 },
++	{ 0x301f, 0x01 },
++	{ 0x3208, 0x0a },
++	{ 0x3209, 0x20 },
++	{ 0x320a, 0x07 },
++	{ 0x320b, 0x98 },
++	{ 0x3211, 0x04 },
++	{ 0x3213, 0x04 },
++	{ 0x3215, 0x11 },
++	{ 0x3220, 0x80 },
++	{ 0x5000, 0x0e },
++	{ 0x5901, 0x00 },
++	{ 0x301f, 0x01 },
++	{ 0x3208, 0x0a },
++	{ 0x3209, 0x20 },
++	{ 0x320a, 0x07 },
++	{ 0x320b, 0x98 },
++	{ 0x3211, 0x04 },
++	{ 0x3213, 0x04 },
++	{ 0x3215, 0x11 },
++	{ 0x3220, 0x80 },
++	{ 0x5000, 0x0e },
++	{ 0x5901, 0x00 },
++};
++
++static const s64 sc501cs_link_freqs[] = { SC501CS_LINK_FREQ };
++static const char * const sc501cs_supply_names[] = { "vdda", "vddd", "vddio" };
++
++struct sc501cs {
++	struct i2c_client *client;
++	struct v4l2_subdev sd;
++	struct media_pad pad;
++	struct v4l2_ctrl_handler ctrl_handler;
++	struct clk *xclk;
++	struct regulator_bulk_data supplies[ARRAY_SIZE(sc501cs_supply_names)];
++	struct gpio_desc *reset_gpio;
++	struct gpio_desc *pwdn_gpio;
++	struct mutex lock;
++	bool streaming;
++};
++
++static inline struct sc501cs *to_sc501cs(struct v4l2_subdev *sd)
++{
++	return container_of(sd, struct sc501cs, sd);
++}
++
++static int sc501cs_write_reg(struct i2c_client *client, u16 reg, u8 val)
++{
++	u8 buf[3] = { reg >> 8, reg & 0xff, val };
++	int ret = i2c_master_send(client, buf, 3);
++	return ret == 3 ? 0 : (ret < 0 ? ret : -EIO);
++}
++
++static int sc501cs_read_reg(struct i2c_client *client, u16 reg, u8 *val)
++{
++	u8 rbuf[2] = { reg >> 8, reg & 0xff };
++	struct i2c_msg msgs[2] = {
++		{ .addr = client->addr, .flags = 0, .len = 2, .buf = rbuf },
++		{ .addr = client->addr, .flags = I2C_M_RD, .len = 1, .buf = val },
++	};
++	int ret = i2c_transfer(client->adapter, msgs, 2);
++	return ret == 2 ? 0 : (ret < 0 ? ret : -EIO);
++}
++
++static int sc501cs_power_on(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct sc501cs *sc = to_sc501cs(sd);
++	int ret;
++
++	ret = regulator_bulk_enable(ARRAY_SIZE(sc->supplies), sc->supplies);
++	if (ret)
++		return ret;
++	usleep_range(5000, 8000);
++	ret = clk_prepare_enable(sc->xclk);
++	if (ret) {
++		regulator_bulk_disable(ARRAY_SIZE(sc->supplies), sc->supplies);
++		return ret;
++	}
++	usleep_range(2000, 4000);
++	if (sc->pwdn_gpio) {
++		gpiod_set_value_cansleep(sc->pwdn_gpio, 0);
++		usleep_range(5000, 8000);
++	}
++	if (sc->reset_gpio)
++		gpiod_set_value_cansleep(sc->reset_gpio, 0);
++	usleep_range(20000, 25000);
++	return 0;
++}
++
++static int sc501cs_power_off(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct sc501cs *sc = to_sc501cs(sd);
++
++	if (sc->reset_gpio)
++		gpiod_set_value_cansleep(sc->reset_gpio, 1);
++	if (sc->pwdn_gpio)
++		gpiod_set_value_cansleep(sc->pwdn_gpio, 1);
++	clk_disable_unprepare(sc->xclk);
++	regulator_bulk_disable(ARRAY_SIZE(sc->supplies), sc->supplies);
++	return 0;
++}
++
++static int sc501cs_set_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct sc501cs *sc = container_of(ctrl->handler, struct sc501cs, ctrl_handler);
++	int ret = 0;
++
++	if (!pm_runtime_get_if_in_use(&sc->client->dev))
++		return 0;
++
++	switch (ctrl->id) {
++	case V4L2_CID_EXPOSURE: {
++		u32 exp = ctrl->val * 2;
++		ret = sc501cs_write_reg(sc->client, 0x3e00, (exp >> 12) & 0x0f);
++		if (!ret)
++			ret = sc501cs_write_reg(sc->client, 0x3e01, (exp >> 4) & 0xff);
++		if (!ret)
++			ret = sc501cs_write_reg(sc->client, 0x3e02, (exp & 0x0f) << 4);
++		break;
++	}
++	case V4L2_CID_ANALOGUE_GAIN:
++		ret = sc501cs_write_reg(sc->client, 0x3e08, 0x03);
++		if (!ret)
++			ret = sc501cs_write_reg(sc->client, 0x3e09, ctrl->val & 0xff);
++		break;
++	default:
++		break;
++	}
++
++	pm_runtime_put(&sc->client->dev);
++	return ret;
++}
++
++static const struct v4l2_ctrl_ops sc501cs_ctrl_ops = {
++	.s_ctrl = sc501cs_set_ctrl,
++};
++
++static int sc501cs_s_stream(struct v4l2_subdev *sd, int enable)
++{
++	struct sc501cs *sc = to_sc501cs(sd);
++	int i, ret = 0;
++
++	mutex_lock(&sc->lock);
++	if (sc->streaming == !!enable) {
++		mutex_unlock(&sc->lock);
++		return 0;
++	}
++
++	if (enable) {
++		ret = pm_runtime_resume_and_get(&sc->client->dev);
++		if (ret < 0)
++			goto unlock;
++		sc501cs_write_reg(sc->client, 0x0103, 0x01);
++		usleep_range(10000, 12000);
++		for (i = 0; i < ARRAY_SIZE(sc501cs_init_regs); i++) {
++			ret = sc501cs_write_reg(sc->client, sc501cs_init_regs[i].addr,
++						sc501cs_init_regs[i].val);
++			if (ret)
++				goto err_pm;
++		}
++		ret = __v4l2_ctrl_handler_setup(&sc->ctrl_handler);
++		if (ret)
++			goto err_pm;
++		ret = sc501cs_write_reg(sc->client, 0x0100, 0x01);
++		if (ret)
++			goto err_pm;
++	} else {
++		sc501cs_write_reg(sc->client, 0x0100, 0x00);
++		pm_runtime_put(&sc->client->dev);
++	}
++
++	sc->streaming = !!enable;
++	mutex_unlock(&sc->lock);
++	return 0;
++
++err_pm:
++	pm_runtime_put(&sc->client->dev);
++unlock:
++	mutex_unlock(&sc->lock);
++	return ret;
++}
++
++static void sc501cs_fill_fmt(struct v4l2_mbus_framefmt *fmt)
++{
++	fmt->width = SC501CS_WIDTH;
++	fmt->height = SC501CS_HEIGHT;
++	fmt->code = MEDIA_BUS_FMT_SBGGR8_1X8;
++	fmt->field = V4L2_FIELD_NONE;
++	fmt->colorspace = V4L2_COLORSPACE_RAW;
++}
++
++static int sc501cs_init_state(struct v4l2_subdev *sd, struct v4l2_subdev_state *state)
++{
++	sc501cs_fill_fmt(v4l2_subdev_state_get_format(state, 0));
++	return 0;
++}
++
++static int sc501cs_enum_mbus_code(struct v4l2_subdev *sd, struct v4l2_subdev_state *state,
++				  struct v4l2_subdev_mbus_code_enum *code)
++{
++	if (code->index > 0)
++		return -EINVAL;
++	code->code = MEDIA_BUS_FMT_SBGGR8_1X8;
++	return 0;
++}
++
++static int sc501cs_enum_frame_size(struct v4l2_subdev *sd, struct v4l2_subdev_state *state,
++				   struct v4l2_subdev_frame_size_enum *fse)
++{
++	if (fse->index > 0 || fse->code != MEDIA_BUS_FMT_SBGGR8_1X8)
++		return -EINVAL;
++	fse->min_width = fse->max_width = SC501CS_WIDTH;
++	fse->min_height = fse->max_height = SC501CS_HEIGHT;
++	return 0;
++}
++
++static int sc501cs_set_fmt(struct v4l2_subdev *sd, struct v4l2_subdev_state *state,
++			   struct v4l2_subdev_format *fmt)
++{
++	sc501cs_fill_fmt(&fmt->format);
++	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
++	return 0;
++}
++
++static const struct v4l2_subdev_video_ops sc501cs_video_ops = {
++	.s_stream = sc501cs_s_stream,
++};
++
++static int sc501cs_get_selection(struct v4l2_subdev *sd, struct v4l2_subdev_state *state,
++				 struct v4l2_subdev_selection *sel)
++{
++	switch (sel->target) {
++	case V4L2_SEL_TGT_CROP:
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++	case V4L2_SEL_TGT_NATIVE_SIZE:
++		sel->r.left = 0;
++		sel->r.top = 0;
++		sel->r.width = SC501CS_WIDTH;
++		sel->r.height = SC501CS_HEIGHT;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static const struct v4l2_subdev_pad_ops sc501cs_pad_ops = {
++	.enum_mbus_code = sc501cs_enum_mbus_code,
++	.enum_frame_size = sc501cs_enum_frame_size,
++	.get_fmt = v4l2_subdev_get_fmt,
++	.set_fmt = sc501cs_set_fmt,
++	.get_selection = sc501cs_get_selection,
++};
++
++static const struct v4l2_subdev_ops sc501cs_subdev_ops = {
++	.video = &sc501cs_video_ops,
++	.pad = &sc501cs_pad_ops,
++};
++
++static const struct v4l2_subdev_internal_ops sc501cs_internal_ops = {
++	.init_state = sc501cs_init_state,
++};
++
++static int sc501cs_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct sc501cs *sc;
++	struct v4l2_ctrl *ctrl;
++	u8 id_h = 0, id_l = 0;
++	u16 chip_id;
++	int i, ret;
++
++	sc = devm_kzalloc(dev, sizeof(*sc), GFP_KERNEL);
++	if (!sc)
++		return -ENOMEM;
++
++	sc->client = client;
++	mutex_init(&sc->lock);
++
++	sc->xclk = devm_clk_get(dev, NULL);
++	if (IS_ERR(sc->xclk))
++		return dev_err_probe(dev, PTR_ERR(sc->xclk), "failed to get xclk\n");
++
++	for (i = 0; i < ARRAY_SIZE(sc501cs_supply_names); i++)
++		sc->supplies[i].supply = sc501cs_supply_names[i];
++	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(sc->supplies), sc->supplies);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get regulators\n");
++
++	sc->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(sc->reset_gpio))
++		return PTR_ERR(sc->reset_gpio);
++	sc->pwdn_gpio = devm_gpiod_get_optional(dev, "shutdown", GPIOD_OUT_HIGH);
++	if (IS_ERR(sc->pwdn_gpio))
++		return PTR_ERR(sc->pwdn_gpio);
++
++	v4l2_i2c_subdev_init(&sc->sd, client, &sc501cs_subdev_ops);
++	sc->sd.internal_ops = &sc501cs_internal_ops;
++	sc->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	sc->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
++
++	ret = sc501cs_power_on(dev);
++	if (ret)
++		return ret;
++
++	ret = sc501cs_read_reg(client, 0x3107, &id_h);
++	if (!ret)
++		ret = sc501cs_read_reg(client, 0x3108, &id_l);
++	chip_id = ((u16)id_h << 8) | id_l;
++	if (ret || (chip_id != SC501CS_CHIP_ID_1 && chip_id != SC501CS_CHIP_ID_2)) {
++		dev_err(dev, "chip id mismatch: got 0x%04x (ret=%d)\n", chip_id, ret);
++		sc501cs_power_off(dev);
++		return -ENODEV;
++	}
++	dev_info(dev, "SmartSens SC501CS detected (id=0x%04x)\n", chip_id);
++
++	v4l2_ctrl_handler_init(&sc->ctrl_handler, 6);
++	ctrl = v4l2_ctrl_new_int_menu(&sc->ctrl_handler, &sc501cs_ctrl_ops,
++				      V4L2_CID_LINK_FREQ, 0, 0, sc501cs_link_freqs);
++	if (ctrl)
++		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++	v4l2_ctrl_new_std(&sc->ctrl_handler, &sc501cs_ctrl_ops,
++			  V4L2_CID_PIXEL_RATE, SC501CS_PIXEL_RATE, SC501CS_PIXEL_RATE,
++			  1, SC501CS_PIXEL_RATE);
++	v4l2_ctrl_new_std(&sc->ctrl_handler, &sc501cs_ctrl_ops,
++			  V4L2_CID_EXPOSURE, 4, 1990, 1, 1000);
++	v4l2_ctrl_new_std(&sc->ctrl_handler, &sc501cs_ctrl_ops,
++			  V4L2_CID_ANALOGUE_GAIN, 0x20, 0x3f, 1, 0x20);
++	ctrl = v4l2_ctrl_new_std(&sc->ctrl_handler, &sc501cs_ctrl_ops,
++				 V4L2_CID_HBLANK, 408, 408, 1, 408);
++	if (ctrl)
++		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++	v4l2_ctrl_new_std(&sc->ctrl_handler, &sc501cs_ctrl_ops,
++			  V4L2_CID_VBLANK, 56, 4096, 1, 56);
++	if (sc->ctrl_handler.error) {
++		ret = sc->ctrl_handler.error;
++		goto err_ctrl;
++	}
++	sc->sd.ctrl_handler = &sc->ctrl_handler;
++
++	sc->pad.flags = MEDIA_PAD_FL_SOURCE;
++	ret = media_entity_pads_init(&sc->sd.entity, 1, &sc->pad);
++	if (ret)
++		goto err_ctrl;
++
++	ret = v4l2_subdev_init_finalize(&sc->sd);
++	if (ret)
++		goto err_entity;
++
++	pm_runtime_set_active(dev);
++	pm_runtime_enable(dev);
++	pm_runtime_idle(dev);
++
++	ret = v4l2_async_register_subdev_sensor(&sc->sd);
++	if (ret)
++		goto err_pm;
++
++	return 0;
++
++err_pm:
++	pm_runtime_disable(dev);
++	v4l2_subdev_cleanup(&sc->sd);
++err_entity:
++	media_entity_cleanup(&sc->sd.entity);
++err_ctrl:
++	v4l2_ctrl_handler_free(&sc->ctrl_handler);
++	sc501cs_power_off(dev);
++	return ret;
++}
++
++static void sc501cs_remove(struct i2c_client *client)
++{
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct sc501cs *sc = to_sc501cs(sd);
++
++	v4l2_async_unregister_subdev(sd);
++	v4l2_subdev_cleanup(sd);
++	media_entity_cleanup(&sd->entity);
++	v4l2_ctrl_handler_free(&sc->ctrl_handler);
++	pm_runtime_disable(&client->dev);
++	if (!pm_runtime_status_suspended(&client->dev))
++		sc501cs_power_off(&client->dev);
++	pm_runtime_set_suspended(&client->dev);
++}
++
++static DEFINE_RUNTIME_DEV_PM_OPS(sc501cs_pm_ops, sc501cs_power_off, sc501cs_power_on, NULL);
++
++static const struct of_device_id sc501cs_of_match[] = {
++	{ .compatible = "smartsens,sc501cs" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, sc501cs_of_match);
++
++static struct i2c_driver sc501cs_i2c_driver = {
++	.driver = {
++		.name = "sc501cs",
++		.pm = pm_ptr(&sc501cs_pm_ops),
++		.of_match_table = sc501cs_of_match,
++	},
++	.probe = sc501cs_probe,
++	.remove = sc501cs_remove,
++};
++module_i2c_driver(sc501cs_i2c_driver);
++
++MODULE_DESCRIPTION("SmartSens SC501CS sensor driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/media/platform/mediatek/isp/mtk_camsv_hw.c b/drivers/media/platform/mediatek/isp/mtk_camsv_hw.c
+index d5e18d4b9..a1b85dd7d 100644
+--- a/drivers/media/platform/mediatek/isp/mtk_camsv_hw.c
++++ b/drivers/media/platform/mediatek/isp/mtk_camsv_hw.c
+@@ -37,6 +37,10 @@ static const char * const mtk_camsv30_clk_names[] = { "cam", "camtg", "camsv" };
+ 
+ static const u32 mtk_camsv30_fmts[] = {
+ 	/* The 1st entry is the default image format */
++	V4L2_PIX_FMT_MTISP_SBGGR10,
++	V4L2_PIX_FMT_MTISP_SGBRG10,
++	V4L2_PIX_FMT_MTISP_SGRBG10,
++	V4L2_PIX_FMT_MTISP_SRGGB10,
+ 	V4L2_PIX_FMT_SBGGR8,
+ 	V4L2_PIX_FMT_SGBRG8,
+ 	V4L2_PIX_FMT_SGRBG8,

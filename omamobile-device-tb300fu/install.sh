@@ -10,7 +10,8 @@ echo "==> Installing required Arch Linux ARM packages..."
 pacman -S --noconfirm --needed \
   socat webp-pixbuf-loader squeekboard brightnessctl \
   python-dbus python-gobject wl-clipboard qt6-imageformats \
-  inotify-tools power-profiles-daemon mpv yt-dlp chromium grim wayvnc
+  inotify-tools power-profiles-daemon mpv yt-dlp chromium grim wayvnc \
+  v4l-utils libcamera libcamera-tools pipewire-libcamera gst-plugin-libcamera snapshot
 
 echo "==> Updating yt-dlp to latest upstream release..."
 curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp \
@@ -44,6 +45,7 @@ install -Dm644 "$SRC_DIR/etc/dbus-1/system.d/net.hadess.SensorProxy.conf" /etc/d
 install -Dm644 "$SRC_DIR/etc/systemd/user/omamobile-autorotate.service" /etc/systemd/user/omamobile-autorotate.service
 install -Dm644 "$SRC_DIR/etc/wireplumber/wireplumber.conf.d/51-tb300fu-soft-volume.conf" /etc/wireplumber/wireplumber.conf.d/51-tb300fu-soft-volume.conf
 install -Dm644 "$SRC_DIR/etc/wireplumber/wireplumber.conf.d/52-tb300fu-bluez.conf" /etc/wireplumber/wireplumber.conf.d/52-tb300fu-bluez.conf
+install -Dm644 "$SRC_DIR/etc/libcamera/configuration.yaml" /etc/libcamera/configuration.yaml
 
 echo "==> Installing ALSA UCM2 profile (stereo speakers, headphones, internal mic)..."
 install -Dm644 "$SRC_DIR/alsa-ucm2/conf.d/mt6765-mt6357/lenovo-tb300fu.conf" /usr/share/alsa/ucm2/conf.d/mt6765-mt6357/lenovo-tb300fu.conf

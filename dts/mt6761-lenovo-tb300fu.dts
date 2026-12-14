@@ -1029,12 +1029,11 @@
 &mmc0     { interrupts = <GIC_SPI 23 IRQ_TYPE_LEVEL_LOW>; };
 &mmc1     { interrupts = <GIC_SPI 24 IRQ_TYPE_LEVEL_LOW>; };
 
-/* Stage-1: disable MT6765 scpsys power-controller (MT6761 CAM domain timed out & rolled back DISP/DPY) */
+/* Stage-1: keep MT6761 CAM domain (@6) enabled; delete MT6765-only ISP (@5) */
 &spm {
 	status = "okay";
 	power-domain@3 {
 		/delete-node/ power-domain@5;
-		/delete-node/ power-domain@6;
 	};
 };
 
@@ -1108,6 +1107,29 @@
 &i2c2 {
 	clock-frequency = <400000>;
 	status = "okay";
+
+	rear_cam: camera@36 {
+		compatible = "smartsens,sc501cs";
+		reg = <0x36>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam0_pins>;
+		clocks = <&topckgen CLK_TOP_CAMTG_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_USB20_192M_D8>;
+		vdda-supply = <&mt6357_vcama_reg>;
+		vddd-supply = <&cam0_vcamd_reg>;
+		vddio-supply = <&mt6357_vcamio_reg>;
+		reset-gpios = <&pio 101 GPIO_ACTIVE_LOW>;
+		shutdown-gpios = <&pio 97 GPIO_ACTIVE_LOW>;
+
+		port {
+			rear_cam_out: endpoint {
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <225000000>;
+				remote-endpoint = <&seninf_csi2_in>;
+			};
+		};
+	};
 };
 
 &i2c3 {
@@ -1118,6 +1140,173 @@
 &i2c4 {
 	clock-frequency = <400000>;
 	status = "okay";
+
+	front_cam: camera@37 {
+		compatible = "galaxycore,gc02m1";
+		reg = <0x37>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam1_pins>;
+		clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_USB20_192M_D8>;
+		vdda-supply = <&cam1_vcama_reg>;
+		vddd-supply = <&cam1_vcamd_reg>;
+		vddio-supply = <&mt6357_vcamio_reg>;
+		reset-gpios = <&pio 102 GPIO_ACTIVE_LOW>;
+		shutdown-gpios = <&pio 98 GPIO_ACTIVE_LOW>;
+
+		port {
+			front_cam_out: endpoint {
+				data-lanes = <1>;
+				link-frequencies = /bits/ 64 <336000000>;
+				remote-endpoint = <&seninf_csi0_in>;
+			};
+		};
+	};
+};
+
+&{/} {
+	cam0_vcamd_reg: regulator-cam0-vcamd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam0-vcamd";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		vin-supply = <&mt6357_vcamd_reg>;
+		gpio = <&pio 88 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	cam1_vcama_reg: regulator-cam1-vcama {
+		compatible = "regulator-fixed";
+		regulator-name = "cam1-vcama";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		vin-supply = <&mt6357_vcama_reg>;
+		gpio = <&pio 166 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	cam1_vcamd_reg: regulator-cam1-vcamd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam1-vcamd";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		vin-supply = <&mt6357_vcamd_reg>;
+		gpio = <&pio 170 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+};
+
+&pio {
+	cam0_pins: cam0-pins {
+		pins-mclk {
+			pinmux = <PINMUX_GPIO99__FUNC_CMMCLK0>;
+		};
+		pins-ctrl {
+			pinmux = <PINMUX_GPIO97__FUNC_GPIO97>,
+				 <PINMUX_GPIO101__FUNC_GPIO101>;
+		};
+	};
+
+	cam1_pins: cam1-pins {
+		pins-mclk {
+			pinmux = <PINMUX_GPIO100__FUNC_CMMCLK1>;
+		};
+		pins-ctrl {
+			pinmux = <PINMUX_GPIO98__FUNC_GPIO98>,
+				 <PINMUX_GPIO102__FUNC_GPIO102>;
+		};
+	};
+};
+
+/* MT6761 CAMSYS / SMI LARB2 / SENINF / CAMSV1 address & IRQ overrides */
+&smi_larb2 {
+	status = "disabled";
+};
+
+&camsys {
+	reg = <0 0x15000000 0 0x1000>;
+};
+
+&smi_larb3 {
+	reg = <0 0x15001000 0 0x1000>;
+	mediatek,larb-id = <2>;
+	clocks = <&mmsys CLK_MM_SMI_IMG>,
+		 <&camsys CLK_CAM_LARB3>;
+};
+
+&mipi_csi0 {
+	status = "okay";
+};
+
+&mipi_csi2 {
+	status = "okay";
+};
+
+&seninf {
+	reg = <0 0x15040000 0 0x8000>;
+	status = "okay";
+
+	ports {
+		port@0 {
+			seninf_csi0_in: endpoint {
+				clock-lanes = <2>;
+				data-lanes = <1>;
+				remote-endpoint = <&front_cam_out>;
+			};
+		};
+
+		port@2 {
+			seninf_csi2_in: endpoint {
+				clock-lanes = <2>;
+				data-lanes = <1 3>;
+				remote-endpoint = <&rear_cam_out>;
+			};
+		};
+
+		port@5 {
+			seninf_camsv2_endpoint: endpoint {
+				remote-endpoint = <&camsv2_endpoint>;
+			};
+		};
+	};
+};
+
+&camsv1 {
+	compatible = "mediatek,mt8365-camsv";
+	reg = <0 0x15050000 0 0x100>,
+	      <0 0x15050208 0 0x100>,
+	      <0 0x15050400 0 0x100>;
+	interrupts = <GIC_SPI 186 IRQ_TYPE_LEVEL_LOW>;
+	clocks = <&camsys CLK_CAM>,
+		 <&camsys CLK_CAMTG>,
+		 <&camsys CLK_CAMSV0>;
+	clock-names = "cam", "camtg", "camsv";
+	iommus = <&iommu MTK_M4U_ID(2, 5)>;
+	status = "okay";
+};
+
+&{/soc} {
+	camsv2: camsv@15050800 {
+		compatible = "mediatek,mt8365-camsv";
+		reg = <0 0x15050800 0 0x100>,
+		      <0 0x15050a08 0 0x100>,
+		      <0 0x15050c00 0 0x100>;
+		interrupts = <GIC_SPI 184 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&camsys CLK_CAM>,
+			 <&camsys CLK_CAMTG>,
+			 <&camsys CLK_CAMSV1>;
+		clock-names = "cam", "camtg", "camsv";
+		mediatek,larb = <&smi_larb3>;
+		iommus = <&iommu MTK_M4U_ID(2, 6)>;
+		power-domains = <&spm MT6765_POWER_DOMAIN_CAM>;
+
+		port {
+			camsv2_endpoint: endpoint {
+				remote-endpoint = <&seninf_camsv2_endpoint>;
+			};
+		};
+	};
 };
 
 &mcucfg {
