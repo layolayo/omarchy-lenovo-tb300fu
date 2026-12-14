@@ -65,16 +65,19 @@ def main() -> int:
 
     try:
         while RUNNING:
-            rlist, _, _ = select.select([gps_fd, master_fd], [], [], 1.0)
-            if gps_fd in rlist:
-                try:
-                    data = os.read(gps_fd, 1024)
-                    if data:
-                        os.write(master_fd, data)
-                except BlockingIOError:
-                    pass
-                except OSError:
-                    time.sleep(0.2)
+            # /dev/stpgps lacks a kernel .poll() hook so select() reports it
+            # immediately readable even when no data is queued (EAGAIN).
+            # Only select() on master_fd with a short timeout and poll gps_fd
+            # non-blockingly to avoid a 100% CPU busy-spin.
+            rlist, _, _ = select.select([master_fd], [], [], 0.05)
+            try:
+                data = os.read(gps_fd, 1024)
+                if data:
+                    os.write(master_fd, data)
+            except BlockingIOError:
+                pass
+            except OSError:
+                time.sleep(0.2)
             if master_fd in rlist:
                 try:
                     cmd = os.read(master_fd, 512)
