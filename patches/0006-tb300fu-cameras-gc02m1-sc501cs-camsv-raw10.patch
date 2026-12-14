@@ -765,10 +765,10 @@ index 000000000..e67cb4e1a
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/media/i2c/sc501cs.c b/drivers/media/i2c/sc501cs.c
 new file mode 100644
-index 000000000..9880c369d
+index 000000000..518bb75ff
 --- /dev/null
 +++ b/drivers/media/i2c/sc501cs.c
-@@ -0,0 +1,573 @@
+@@ -0,0 +1,589 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * SmartSens SC501CS 5MP (2592x1944) 2-lane MIPI CSI-2 image sensor driver
@@ -1034,7 +1034,7 @@ index 000000000..9880c369d
 +	}
 +	case V4L2_CID_ANALOGUE_GAIN: {
 +		u32 val = ctrl->val;
-+		u8 coarse, fine;
++		u8 coarse, dgain = 0x00, fine;
 +
 +		if (val < 32) {
 +			coarse = 0x00;
@@ -1048,13 +1048,29 @@ index 000000000..9880c369d
 +		} else if (val < 256) {
 +			coarse = 0x0b;
 +			fine = (val * 128) / 128;
-+		} else {
++		} else if (val < 512) {
 +			coarse = 0x0f;
++			fine = (val * 128) / 256;
++		} else if (val < 1024) {
++			coarse = 0x1f;
++			fine = (val * 128) / 512;
++		} else {
++			coarse = 0x1f;
++			dgain = 0x01;
 +			fine = 0x80;
 +		}
 +		ret = sc501cs_write_reg(sc->client, 0x3e09, coarse);
 +		if (!ret)
++			ret = sc501cs_write_reg(sc->client, 0x3e06, dgain);
++		if (!ret)
 +			ret = sc501cs_write_reg(sc->client, 0x3e07, fine);
++		break;
++	}
++	case V4L2_CID_VBLANK: {
++		u32 vts = SC501CS_HEIGHT + ctrl->val;
++		ret = sc501cs_write_reg(sc->client, 0x320e, (vts >> 8) & 0xff);
++		if (!ret)
++			ret = sc501cs_write_reg(sc->client, 0x320f, vts & 0xff);
 +		break;
 +	}
 +	default:
@@ -1261,7 +1277,7 @@ index 000000000..9880c369d
 +	v4l2_ctrl_new_std(&sc->ctrl_handler, &sc501cs_ctrl_ops,
 +			  V4L2_CID_EXPOSURE, 4, 1990, 1, 1000);
 +	v4l2_ctrl_new_std(&sc->ctrl_handler, &sc501cs_ctrl_ops,
-+			  V4L2_CID_ANALOGUE_GAIN, 16, 256, 1, 32);
++			  V4L2_CID_ANALOGUE_GAIN, 16, 1024, 1, 64);
 +	ctrl = v4l2_ctrl_new_std(&sc->ctrl_handler, &sc501cs_ctrl_ops,
 +				 V4L2_CID_HBLANK, 408, 408, 1, 408);
 +	if (ctrl)

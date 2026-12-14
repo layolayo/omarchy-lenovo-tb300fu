@@ -1108,6 +1108,12 @@
 	clock-frequency = <400000>;
 	status = "okay";
 
+	rear_cam_lens: lens@c {
+		compatible = "dongwoon,dw9714";
+		reg = <0x0c>;
+		vcc-supply = <&mt6357_vcamio_reg>;
+	};
+
 	rear_cam: camera@36 {
 		compatible = "smartsens,sc501cs";
 		reg = <0x36>;
@@ -1121,6 +1127,7 @@
 		vddio-supply = <&mt6357_vcamio_reg>;
 		reset-gpios = <&pio 101 GPIO_ACTIVE_LOW>;
 		shutdown-gpios = <&pio 97 GPIO_ACTIVE_HIGH>;
+		lens-focus = <&rear_cam_lens>;
 		orientation = <1>;
 		rotation = <0>;
 
