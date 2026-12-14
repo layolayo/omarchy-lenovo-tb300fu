@@ -1,0 +1,12 @@
+[Unit]
+Description=TB300FU MC3416/MC3419 automatic screen rotation
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/tb300fu-autorotate
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

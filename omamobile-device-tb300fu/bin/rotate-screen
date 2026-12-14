@@ -1,0 +1,24 @@
+#!/bin/sh
+export XDG_RUNTIME_DIR=/run/user/0
+export HYPRLAND_INSTANCE_SIGNATURE=$(ls -t /run/user/0/hypr/ | head -1)
+CUR=$(hyprctl -j monitors | python3 -c 'import sys,json; print(json.load(sys.stdin)[0].get("transform", 0))' 2>/dev/null || echo 0)
+if [ "$CUR" = "0" ]; then
+  NEXT=3
+else
+  NEXT=0
+fi
+cat > /root/.config/hypr/monitors.lua <<LUA
+hl.monitor({ output = "DSI-1", mode = "800x1280@60", position = "0x0", scale = 1, transform = $NEXT })
+hl.env("GDK_SCALE", "1")
+LUA
+cat > /root/.config/hypr/input.lua <<LUA
+hl.config({
+  input = {
+    touchdevice = {
+      output = "DSI-1",
+      transform = $NEXT,
+    },
+  },
+})
+LUA
+hyprctl reload >/dev/null

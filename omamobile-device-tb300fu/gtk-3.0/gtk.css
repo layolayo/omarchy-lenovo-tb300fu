@@ -1,0 +1,16 @@
+sq_view {
+  font-size: 15px;
+}
+sq_button {
+  font-size: 14px;
+  border: none;
+}
+sq_button.special, sq_button.special-2, sq_button.special-3,
+sq_button.change-view, sq_button.change-view-2, sq_button.change-view-3,
+sq_button.large, sq_button.wide, sq_button.spaceline, sq_button.action,
+sq_button.altline, sq_button.small-row,
+sq_button.mic, sq_button.paste, sq_button.emoji, sq_button.hide,
+sq_button.term-key, sq_button.term-narrow,
+#Return, #show_numbers, #show_letters, #show_symbols, #preferences, #BackSpace {
+  font-size: 12px;
+}

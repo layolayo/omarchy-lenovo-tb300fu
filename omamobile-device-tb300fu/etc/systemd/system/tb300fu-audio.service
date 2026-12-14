@@ -1,0 +1,11 @@
+[Unit]
+Description=Enable TB300FU dual AW87390 speaker amps and MT6357 audio routing
+After=sound.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/enable-tb300fu-audio
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

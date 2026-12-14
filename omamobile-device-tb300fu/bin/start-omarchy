@@ -1,0 +1,56 @@
+#!/bin/sh
+export HOME=/root USER=root LANG=C.UTF-8 XDG_RUNTIME_DIR=/run/user/0
+export PATH=/usr/share/omarchy/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+mkdir -p /run/user/0
+chmod 700 /run/user/0
+
+# Ensure GPIO 0 is INPUT so edt_ft5x06 touch IRQ locks cleanly on boot
+python3 - << "PY" 2>/dev/null || true
+import fcntl, os, struct
+fd = os.open("/dev/gpiochip0", os.O_RDONLY)
+req = bytearray(592)
+struct.pack_into("<I", req, 0, 0)
+req[256:264] = b"ts-in\x00\x00\x00"
+struct.pack_into("<Q", req, 288, 0x4)
+struct.pack_into("<I", req, 560, 1)
+res = fcntl.ioctl(fd, 0xc250b407, req)
+os.close(struct.unpack_from("<i", res, 588)[0])
+os.close(fd)
+PY
+echo 0-0038 > /sys/bus/i2c/drivers/edt_ft5x06/bind 2>/dev/null || true
+
+# Wait briefly for mediatek-drm (preferred) or simple-framebuffer
+DRM_CARD=""
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  for c in /sys/class/drm/card[0-9]; do
+    [ -e "$c/device/uevent" ] || continue
+    if grep -q "DRIVER=mediatek-drm" "$c/device/uevent" 2>/dev/null; then
+      DRM_CARD="/dev/dri/$(basename "$c")"
+      break 2
+    fi
+  done
+  sleep 1
+done
+[ -z "$DRM_CARD" ] && for c in /sys/class/drm/card[0-9]; do
+  grep -q "DRIVER=simple-framebuffer" "$c/device/uevent" 2>/dev/null && DRM_CARD="/dev/dri/$(basename "$c")" && break
+done
+
+if [ -n "$DRM_CARD" ]; then
+  systemctl start seatd 2>/dev/null || /usr/local/bin/daemonize /usr/sbin/seatd -g video
+  sleep 0.5
+  /usr/local/bin/daemonize /bin/sh -c "
+    export HOME=/root USER=root LANG=C.UTF-8 XDG_RUNTIME_DIR=/run/user/0
+    export PATH=/usr/share/omarchy/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    export OMARCHY_PATH=/usr/share/omarchy
+    export AQ_DRM_DEVICES=$DRM_CARD
+    export WLR_RENDERER_ALLOW_SOFTWARE=1
+    export LIBGL_ALWAYS_SOFTWARE=1
+    export GALLIUM_DRIVER=llvmpipe
+    export QT_QUICK_BACKEND=software
+    unset QSG_RHI_BACKEND
+    export NO_AT_BRIDGE=1
+    export LIBSEAT_BACKEND=seatd
+    export LP_NUM_THREADS=2; export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; exec /usr/sbin/Hyprland --i-am-really-stupid > /var/log/hyprland-73.log 2>&1
+  "
+  exit 0
+fi

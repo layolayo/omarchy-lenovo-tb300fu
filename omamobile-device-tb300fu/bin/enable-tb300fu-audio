@@ -1,0 +1,31 @@
+#!/bin/sh
+# Power on dual AW87390 stereo speaker amplifiers on i2c-3 (0x58, 0x59)
+python3 - <<'PY' 2>/dev/null || true
+import fcntl, os, time
+I2C_SLAVE = 0x0703
+if os.path.exists('/dev/i2c-3'):
+    fd = os.open('/dev/i2c-3', os.O_RDWR)
+    for addr in (0x58, 0x59):
+        try:
+            fcntl.ioctl(fd, I2C_SLAVE, addr)
+            os.write(fd, bytes([0x00, 0xaa]))
+            time.sleep(0.01)
+            os.write(fd, bytes([0x05, 0x0a]))
+            os.write(fd, bytes([0x02, 0x0c]))
+            os.write(fd, bytes([0x01, 0x07]))
+        except Exception:
+            pass
+    os.close(fd)
+PY
+# Route MT6357 DAC to Line Out + Headphone + Speaker
+amixer -c 0 sset 'ADDA_DL_CH1 DL1_CH1' on >/dev/null 2>&1 || true
+amixer -c 0 sset 'ADDA_DL_CH2 DL1_CH2' on >/dev/null 2>&1 || true
+amixer -c 0 sset 'Line Out Source' 'Playback' >/dev/null 2>&1 || true
+amixer -c 0 sset 'Headphone Left Source' 'DAC' >/dev/null 2>&1 || true
+amixer -c 0 sset 'Headphone Right Source' 'DAC' >/dev/null 2>&1 || true
+amixer -c 0 sset 'Handset Source' 'DAC' >/dev/null 2>&1 || true
+amixer -c 0 sset 'Headphone' 100% on >/dev/null 2>&1 || true
+amixer -c 0 sset 'Handset' 100% on >/dev/null 2>&1 || true
+amixer -c 0 sset 'Speaker' on >/dev/null 2>&1 || true
+amixer -c 0 sset 'Lineout' 100% >/dev/null 2>&1 || true
+alsactl store 2>/dev/null || true

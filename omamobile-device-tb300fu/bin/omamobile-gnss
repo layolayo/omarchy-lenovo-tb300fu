@@ -1,0 +1,2 @@
+#!/bin/sh
+echo '{"available":false,"enabled":false}'
