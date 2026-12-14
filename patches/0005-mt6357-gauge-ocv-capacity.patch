@@ -1,0 +1,89 @@
+COPYING
+CREDITS
+Documentation
+Kbuild
+Kconfig
+LICENSES
+MAINTAINERS
+Makefile
+README
+arch
+block
+certs
+crypto
+drivers
+firmware
+fs
+include
+init
+io_uring
+ipc
+kernel
+lib
+mm
+net
+rust
+samples
+scripts
+security
+sound
+tools
+usr
+virt
+diff --git a/drivers/power/supply/mt6357-gauge.c b/drivers/power/supply/mt6357-gauge.c
+index c08c52771..8068b5365 100644
+--- a/drivers/power/supply/mt6357-gauge.c
++++ b/drivers/power/supply/mt6357-gauge.c
+@@ -1088,8 +1088,20 @@ static int mt6357_gauge_read_status(struct mt6357_gauge *gauge, int *status)
+ 	union power_supply_propval val;
+ 	int ret;
+ 
+-	if (!gauge->charger)
+-		return -ENODATA;
++	if (!gauge->charger) {
++		int current_ua;
++
++		ret = mt6357_gauge_read_current(gauge, &current_ua);
++		if (ret)
++			return ret;
++		if (current_ua > 50000)
++			*status = POWER_SUPPLY_STATUS_CHARGING;
++		else if (current_ua < -50000)
++			*status = POWER_SUPPLY_STATUS_DISCHARGING;
++		else
++			*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
++		return 0;
++	}
+ 	ret = power_supply_get_property(gauge->charger, POWER_SUPPLY_PROP_STATUS, &val);
+ 	if (ret)
+ 		return ret;
+@@ -1477,6 +1489,9 @@ static int mt6357_gauge_init_status(struct mt6357_gauge *gauge)
+ 	struct power_supply *charger;
+ 	int ret;
+ 
++	ret = devm_mutex_init(dev, &gauge->status_lock);
++	if (ret)
++		return ret;
+ 	if (!device_property_present(dev, "power-supplies"))
+ 		return 0;
+ 	/* This OF binding describes exactly one charger with no arguments. */
+@@ -1517,9 +1532,6 @@ static int mt6357_gauge_init_status(struct mt6357_gauge *gauge)
+ 	device_unlock(provider_dev);
+ put_provider:
+ 	put_device(provider_dev);
+-	if (ret)
+-		return ret;
+-	ret = devm_mutex_init(dev, &gauge->status_lock);
+ 	if (ret)
+ 		return ret;
+ 	INIT_DELAYED_WORK(&gauge->status_work, mt6357_gauge_status_work);
+@@ -1588,7 +1600,8 @@ static int mt6357_gauge_probe(struct platform_device *pdev)
+ 	if (gauge->soc.enabled)
+ 		gauge->desc = &mt6357_gauge_soc_desc;
+ #endif
+-	if (gauge->desc == &mt6357_gauge_adc_status_desc) {
++	if (gauge->desc == &mt6357_gauge_adc_status_desc ||
++	    gauge->desc == &mt6357_gauge_adc_desc) {
+ 		struct device_node *bat_np =
+ 			of_parse_phandle(dev->of_node, "monitored-battery", 0);
+ 

@@ -192,36 +192,10 @@
 			opp-microvolt = <1018750>;
 		};
 
-		opp-2015000000 {
-			opp-hz = /bits/ 64 <2015000000>;
-			required-opps = <&dram_opp_high>;
-			opp-microvolt = <1056250>;
-		};
 
-		opp-2068000000 {
-			opp-hz = /bits/ 64 <2068000000>;
-			required-opps = <&dram_opp_high>;
-			opp-microvolt = <1100000>;
-		};
 
-		opp-2130000000 {
-			opp-hz = /bits/ 64 <2130000000>;
-			required-opps = <&dram_opp_high>;
-			opp-microvolt = <1150000>;
-		};
 
-		opp-2200000000 {
-			opp-hz = /bits/ 64 <2200000000>;
-			required-opps = <&dram_opp_high>;
-			opp-microvolt = <1200000>;
-		};
 
-		opp-2300000000 {
-			opp-hz = /bits/ 64 <2300000000>;
-			required-opps = <&dram_opp_high>;
-			opp-microvolt = <1200000>;
-			turbo-mode;
-		};
 	};
 
 	cluster1_opp: opp-table-cluster1 {
@@ -615,7 +589,6 @@
 
 	bat_gauge: gauge {
 		compatible = "mediatek,mt6357-gauge";
-		power-supplies = <&bq25601>;
 		monitored-battery = <&bat_pack>;
 		shunt-resistor-micro-ohms = <10000>;
 		mediatek,current-gain-permille = <1000>;
@@ -753,17 +726,7 @@
 		};
 	};
 
-	bq25601: charger@6b {
-		compatible = "ti,bq25601";
-		reg = <0x6b>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&x606f_chg_pins>;
-		interrupt-parent = <&pio>;
-		interrupts = <2 IRQ_TYPE_EDGE_FALLING>;
-		monitored-battery = <&bat_pack>;
-		input-current-limit-microamp = <2000000>;
-		input-voltage-limit-microvolt = <4500000>;
-	};
+
 };
 
 &spm_sleep {
@@ -1198,4 +1161,16 @@
 			enable-gpios = <&pio 173 GPIO_ACTIVE_HIGH>;
 		};
 	};
+	bq25601: charger@6b {
+		compatible = "ti,bq25601";
+		reg = <0x6b>;
+		monitored-battery = <&bat_pack>;
+		input-current-limit-microamp = <2000000>;
+		input-voltage-limit-microvolt = <4500000>;
+	};
+};
+
+&i2c3 {
+	clock-frequency = <400000>;
+	status = "okay";
 };
