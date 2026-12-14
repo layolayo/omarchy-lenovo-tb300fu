@@ -116,6 +116,50 @@ if old_ma in text:
     text = text.replace(old_ma, new_ma, 1)
     changed = True
 
+if "wiredHeadphones" not in text:
+    old_prop = "  property bool expanded: false"
+    new_prop = """  property bool expanded: false
+  property bool wiredHeadphones: false
+
+  FileView {
+    id: qsWiredHpFile
+    path: "/run/tb300fu-headphones"
+    watchChanges: true
+    printErrors: false
+    onLoaded: root.wiredHeadphones = (text().trim() === "1")
+    onLoadFailed: root.wiredHeadphones = false
+    onFileChanged: reload()
+  }"""
+    if old_prop in text:
+        text = text.replace(old_prop, new_prop, 1)
+        changed = True
+
+    old_slider = """            SliderRow {
+              visible: root.expanded
+              width: parent.width
+              icon: audio.icon
+              value: audio.volume
+              available: audio.available
+              unavailableText: "No audio output"
+              onMoved: function(value) { audio.setVolume(value) }
+              onIconClicked: audio.toggleMute()
+            }"""
+    new_slider = old_slider + """
+
+            SheetButton {
+              width: parent.width
+              label: root.wiredHeadphones ? "󰋋  Audio: 3.5 mm Headphones (tap for Speakers)" : "󰕾  Audio: Built-in Speakers (tap for 3.5 mm)"
+              primary: root.wiredHeadphones
+              foreground: root.foreground
+              onTapped: {
+                root.wiredHeadphones = !root.wiredHeadphones
+                Quickshell.execDetached(["/usr/local/bin/toggle-headphones", root.wiredHeadphones ? "headphones" : "speakers"])
+              }
+            }"""
+    if old_slider in text:
+        text = text.replace(old_slider, new_slider, 1)
+        changed = True
+
 if changed:
     p.write_text(text)
     print("Applied TB300FU QuickSettings.qml layout patch")

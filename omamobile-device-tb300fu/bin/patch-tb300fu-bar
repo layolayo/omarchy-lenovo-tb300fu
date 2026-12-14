@@ -78,24 +78,12 @@ if "wiredHeadphones" not in text:
 
             MouseArea {
               id: audioOutMa
-              z: 5
               anchors.fill: parent
-              property real pressY: 0
-              property bool pulled: false
-              onPressed: function(mouse) { pressY = mouse.y; pulled = false }
-              onPositionChanged: function(mouse) {
-                if (!pulled && mouse.y - pressY > Style.space(14)) { pulled = true; root.openQuickSettings() }
-              }
-              onClicked: if (!pulled) {
+              cursorShape: Qt.PointingHandCursor
+              onPressed: {
                 root.wiredHeadphones = !root.wiredHeadphones
                 Quickshell.execDetached(["/usr/local/bin/toggle-headphones", root.wiredHeadphones ? "headphones" : "speakers"])
               }
-              function triggerPress(button) {
-                root.wiredHeadphones = !root.wiredHeadphones
-                Quickshell.execDetached(["/usr/local/bin/toggle-headphones", root.wiredHeadphones ? "headphones" : "speakers"])
-              }
-              Component.onCompleted: root.clickTargets = root.clickTargets.concat([this])
-              Component.onDestruction: root.clickTargets = root.clickTargets.filter(function(t) { return t !== this }, this)
             }
           }"""
     if old_dnd in text:
