@@ -66,6 +66,44 @@ index d04bd5724..03c153dc0 100644
  obj-$(CONFIG_VIDEO_INTEL_CVS) += cvs/
 +obj-$(CONFIG_VIDEO_GC02M1) += gc02m1.o
 +obj-$(CONFIG_VIDEO_SC501CS) += sc501cs.o
+diff --git a/drivers/media/platform/mediatek/isp/mtk_seninf.c b/drivers/media/platform/mediatek/isp/mtk_seninf.c
+index b36d12f03..dc1b0a723 100644
+--- a/drivers/media/platform/mediatek/isp/mtk_seninf.c
++++ b/drivers/media/platform/mediatek/isp/mtk_seninf.c
+@@ -1037,6 +1037,33 @@ static int seninf_set_fmt(struct v4l2_subdev *sd,
+ 	/* Interlaced formats are not supported yet. */
+ 	fmt->format.field = V4L2_FIELD_NONE;
+ 
++	/*
++	 * When userspace (e.g. libcamera SimplePipeline) selects a sensor on a
++	 * sink pad without using the streams routing API, dynamically route that
++	 * sink pad to the first output pad (MUX0 -> CAMSV0) so switching between
++	 * front and rear sensors works seamlessly on a single CAMSV engine.
++	 */
++	if (!mtk_seninf_pad_is_source(priv, fmt->pad)) {
++		u32 out_pad = priv->conf->nb_inputs;
++		u32 cur_sink = 0;
++		if (v4l2_subdev_routing_find_opposite_end(&state->routing, out_pad,
++							  0, &cur_sink, NULL) ||
++		    cur_sink != fmt->pad) {
++			struct v4l2_subdev_route route = {
++				.sink_pad = fmt->pad,
++				.sink_stream = 0,
++				.source_pad = out_pad,
++				.source_stream = 0,
++				.flags = V4L2_SUBDEV_ROUTE_FL_ACTIVE,
++			};
++			struct v4l2_subdev_krouting routing = {
++				.routes = &route,
++				.num_routes = 1,
++			};
++			__seninf_set_routing(sd, state, &routing);
++		}
++	}
++
+ 	/* Store the format. */
+ 	format = v4l2_subdev_state_get_format(state, fmt->pad, fmt->stream);
+ 	if (!format)
 diff --git a/drivers/media/i2c/gc02m1.c b/drivers/media/i2c/gc02m1.c
 new file mode 100644
 index 000000000..b865fc5f2
@@ -1237,18 +1275,3 @@ index 000000000..15f92714e
 +
 +MODULE_DESCRIPTION("SmartSens SC501CS sensor driver");
 +MODULE_LICENSE("GPL");
-diff --git a/drivers/media/platform/mediatek/isp/mtk_camsv_hw.c b/drivers/media/platform/mediatek/isp/mtk_camsv_hw.c
-index d5e18d4b9..a1b85dd7d 100644
---- a/drivers/media/platform/mediatek/isp/mtk_camsv_hw.c
-+++ b/drivers/media/platform/mediatek/isp/mtk_camsv_hw.c
-@@ -37,6 +37,10 @@ static const char * const mtk_camsv30_clk_names[] = { "cam", "camtg", "camsv" };
- 
- static const u32 mtk_camsv30_fmts[] = {
- 	/* The 1st entry is the default image format */
-+	V4L2_PIX_FMT_MTISP_SBGGR10,
-+	V4L2_PIX_FMT_MTISP_SGBRG10,
-+	V4L2_PIX_FMT_MTISP_SGRBG10,
-+	V4L2_PIX_FMT_MTISP_SRGGB10,
- 	V4L2_PIX_FMT_SBGGR8,
- 	V4L2_PIX_FMT_SGBRG8,
- 	V4L2_PIX_FMT_SGRBG8,

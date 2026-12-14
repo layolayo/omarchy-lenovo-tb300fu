@@ -11,6 +11,7 @@ pacman -S --noconfirm --needed \
   socat webp-pixbuf-loader squeekboard brightnessctl \
   python-dbus python-gobject wl-clipboard qt6-imageformats \
   inotify-tools power-profiles-daemon mpv yt-dlp chromium grim wayvnc \
+  nautilus libnotify \
   v4l-utils libcamera libcamera-tools pipewire-libcamera gst-plugin-libcamera snapshot
 
 echo "==> Updating yt-dlp to latest upstream release..."
@@ -30,6 +31,9 @@ install -Dm755 "$SRC_DIR/bin/toggle-vnc" /usr/local/bin/toggle-vnc
 install -Dm755 "$SRC_DIR/bin/toggle-headphones" /usr/local/bin/toggle-headphones
 install -Dm755 "$SRC_DIR/bin/patch-tb300fu-quicksettings" /usr/local/bin/patch-tb300fu-quicksettings
 install -Dm755 "$SRC_DIR/bin/patch-tb300fu-bar" /usr/local/bin/patch-tb300fu-bar
+install -Dm755 "$SRC_DIR/bin/xdg-terminal-exec" /usr/local/bin/xdg-terminal-exec
+install -Dm755 "$SRC_DIR/bin/tb300fu-selftest" /usr/local/bin/tb300fu-selftest
+install -Dm755 "$SRC_DIR/bin/tb300fu-hwprobe" /usr/local/bin/tb300fu-hwprobe
 install -Dm755 "$SRC_DIR/bin/omamobile-bt-addr" /usr/bin/omamobile-bt-addr
 
 echo "==> Installing systemd units, drop-ins, D-Bus policy, and WirePlumber soft-volume..."
@@ -45,6 +49,10 @@ install -Dm644 "$SRC_DIR/etc/dbus-1/system.d/net.hadess.SensorProxy.conf" /etc/d
 install -Dm644 "$SRC_DIR/etc/systemd/user/omamobile-autorotate.service" /etc/systemd/user/omamobile-autorotate.service
 install -Dm644 "$SRC_DIR/etc/wireplumber/wireplumber.conf.d/51-tb300fu-soft-volume.conf" /etc/wireplumber/wireplumber.conf.d/51-tb300fu-soft-volume.conf
 install -Dm644 "$SRC_DIR/etc/wireplumber/wireplumber.conf.d/52-tb300fu-bluez.conf" /etc/wireplumber/wireplumber.conf.d/52-tb300fu-bluez.conf
+install -Dm644 "$SRC_DIR/etc/wireplumber/wireplumber.conf.d/53-tb300fu-libcamera.conf" /etc/wireplumber/wireplumber.conf.d/53-tb300fu-libcamera.conf
+install -Dm644 "$SRC_DIR/etc/systemd/user/wireplumber.service.d/tb300fu-camera.conf" /etc/systemd/user/wireplumber.service.d/tb300fu-camera.conf
+install -Dm644 "$SRC_DIR/etc/udev/rules.d/99-tb300fu.rules" /etc/udev/rules.d/99-tb300fu.rules
+install -Dm644 "$SRC_DIR/etc/tmpfiles.d/tb300fu.conf" /etc/tmpfiles.d/tb300fu.conf
 install -Dm644 "$SRC_DIR/etc/libcamera/configuration.yaml" /etc/libcamera/configuration.yaml
 
 echo "==> Installing ALSA UCM2 profile (stereo speakers, headphones, internal mic)..."
@@ -57,23 +65,29 @@ for u in pipewire.service pipewire.socket pipewire-pulse.service pipewire-pulse.
   printf '[Unit]\nConditionUser=\n' > "/etc/systemd/user/${u}.d/allow-root.conf"
 done
 
-echo "==> Installing Hyprland, Omarchy, GTK, Chromium, mpv, and desktop entries..."
-mkdir -p /root/.config/hypr /root/.config/gtk-3.0 /root/.config/omarchy/extensions /root/.config/omamobile /root/.config/mpv /root/.local/share/applications
-install -Dm644 "$SRC_DIR/omamobile/quicksettings.json" /root/.config/omamobile/quicksettings.json
+TARGET_USER="${TB300FU_USER:-matthew}"
+TARGET_HOME="/home/$TARGET_USER"
+getent group i2c >/dev/null || groupadd -r i2c
+id "$TARGET_USER" >/dev/null 2>&1 && usermod -aG wheel,audio,input,video,seat,render,storage,rfkill,i2c "$TARGET_USER" || true
+
+echo "==> Installing Hyprland, Omarchy, GTK, Chromium, mpv, and desktop entries for $TARGET_USER..."
+mkdir -p "$TARGET_HOME/.config/hypr" "$TARGET_HOME/.config/gtk-3.0" "$TARGET_HOME/.config/omarchy/extensions" "$TARGET_HOME/.config/omamobile" "$TARGET_HOME/.config/mpv" "$TARGET_HOME/.local/share/applications"
+install -Dm644 "$SRC_DIR/omamobile/quicksettings.json" "$TARGET_HOME/.config/omamobile/quicksettings.json"
 /usr/local/bin/patch-tb300fu-quicksettings || true
 /usr/local/bin/patch-tb300fu-bar || true
-install -Dm644 "$SRC_DIR/hypr/looknfeel.lua" /root/.config/hypr/looknfeel.lua
-install -Dm644 "$SRC_DIR/hypr/monitors.lua" /root/.config/hypr/monitors.lua
-install -Dm644 "$SRC_DIR/hypr/input.lua" /root/.config/hypr/input.lua
-install -Dm644 "$SRC_DIR/hypr/autostart.lua" /root/.config/hypr/autostart.lua
-install -Dm644 "$SRC_DIR/gtk-3.0/gtk.css" /root/.config/gtk-3.0/gtk.css
-install -Dm644 "$SRC_DIR/omarchy/shell.json" /root/.config/omarchy/shell.json
-install -Dm644 "$SRC_DIR/omarchy/extensions/omarchy-menu.jsonc" /root/.config/omarchy/extensions/omarchy-menu.jsonc
-install -Dm644 "$SRC_DIR/mpv/mpv.conf" /root/.config/mpv/mpv.conf
-install -Dm644 "$SRC_DIR/chromium-flags.conf" /root/.config/chromium-flags.conf
+install -Dm644 "$SRC_DIR/hypr/looknfeel.lua" "$TARGET_HOME/.config/hypr/looknfeel.lua"
+install -Dm644 "$SRC_DIR/hypr/monitors.lua" "$TARGET_HOME/.config/hypr/monitors.lua"
+install -Dm644 "$SRC_DIR/hypr/input.lua" "$TARGET_HOME/.config/hypr/input.lua"
+install -Dm644 "$SRC_DIR/hypr/autostart.lua" "$TARGET_HOME/.config/hypr/autostart.lua"
+install -Dm644 "$SRC_DIR/gtk-3.0/gtk.css" "$TARGET_HOME/.config/gtk-3.0/gtk.css"
+install -Dm644 "$SRC_DIR/omarchy/shell.json" "$TARGET_HOME/.config/omarchy/shell.json"
+install -Dm644 "$SRC_DIR/omarchy/extensions/omarchy-menu.jsonc" "$TARGET_HOME/.config/omarchy/extensions/omarchy-menu.jsonc"
+install -Dm644 "$SRC_DIR/mpv/mpv.conf" "$TARGET_HOME/.config/mpv/mpv.conf"
+install -Dm644 "$SRC_DIR/chromium-flags.conf" "$TARGET_HOME/.config/chromium-flags.conf"
 install -Dm644 "$SRC_DIR/applications/rotate-screen.desktop" /usr/share/applications/rotate-screen.desktop
 install -Dm644 "$SRC_DIR/applications/play-video.desktop" /usr/share/applications/play-video.desktop
-cp -f /usr/share/applications/rotate-screen.desktop /usr/share/applications/play-video.desktop /root/.local/share/applications/
+cp -f /usr/share/applications/rotate-screen.desktop /usr/share/applications/play-video.desktop "$TARGET_HOME/.local/share/applications/"
+id "$TARGET_USER" >/dev/null 2>&1 && chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME" || true
 
 # Silence Wi-Fi-only cellular/call watchers if installed
 for w in omamobile-cell-watch omamobile-call-watch; do
@@ -86,7 +100,10 @@ done
 
 echo "==> Enabling services, linger, BlueZ auto-enable, and 2 GB swapfile..."
 sed -i 's/^#NameResolving = true/NameResolving = true/; s/^#AutoEnable=true/AutoEnable=true/' /etc/bluetooth/main.conf 2>/dev/null || true
-loginctl enable-linger root 2>/dev/null || true
+mkdir -p /var/lib/systemd/linger && touch "/var/lib/systemd/linger/$TARGET_USER"
+rm -f /var/lib/systemd/linger/root
+systemd-tmpfiles --create /etc/tmpfiles.d/tb300fu.conf 2>/dev/null || true
+udevadm control --reload-rules 2>/dev/null || true
 
 if [ ! -f /swapfile ]; then
   fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null

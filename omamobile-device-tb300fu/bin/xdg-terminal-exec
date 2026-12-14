@@ -1,0 +1,15 @@
+#!/bin/bash
+args=()
+seen_e=0
+for a in "$@"; do
+  if (( !seen_e )) && [[ "$a" == "-e" ]]; then
+    seen_e=1
+    continue
+  fi
+  if (( !seen_e )) && [[ "$a" == --class=* ]]; then
+    args+=("--app-id=${a#--class=}")
+    continue
+  fi
+  args+=("$a")
+done
+exec /usr/bin/foot "${args[@]}"

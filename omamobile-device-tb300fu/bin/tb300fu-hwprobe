@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""
+Lenovo Tab M8 4th Gen (TB300FU) Live Hardware Pin & Register Prober.
+
+Deterministically probes I2C sensors, SENINF CSI-2 PHYs, lane muxes, and
+interrupt/frame counters in real time without kernel rebuilds.
+
+Subcommands:
+    tb300fu-hwprobe csi-status       Show live SENINF CSI0/1/2 + MUX0/1 registers
+    tb300fu-hwprobe sc501cs-sweep    Start SC501CS stream, read back I2C regs, and
+                                     sweep CSI2 clock/data lane muxes + DPHY modes
+                                     to find the exact locking hardware config
+    tb300fu-hwprobe i2c-dump <bus> <addr> <reg16_hex>...
+                                     Read 16-bit-addressed sensor registers via I2C_SLAVE_FORCE
+"""
+
+import argparse
+import ctypes
+import fcntl
+import mmap
+import os
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+I2C_SLAVE_FORCE = 0x0706
+I2C_RDWR = 0x0707
+I2C_M_RD = 0x0001
+
+SENINF_BASE = 0x15040000
+SENINF_SIZE = 0x8000
+
+# Offsets from SENINF_BASE
+TOP_MUX_CTRL = 0x0008
+TOP_PHY_CSI0 = 0x001C
+TOP_PHY_CSI1 = 0x0020
+TOP_PHY_CSI2 = 0x0024
+
+# Offsets from SENINF5 (0x15044000)
+S5 = 0x4000
+S5_MIPI_CON24 = S5 + 0x0824
+S5_CSI2_CTL = S5 + 0x0A00
+S5_CSI2_LNRD_TIMING = S5 + 0x0A08
+S5_CSI2_INT_STATUS = S5 + 0x0A14
+S5_CSI2_DBG_PORT = S5 + 0x0A1C
+S5_CSI2_LNRC_FSM = S5 + 0x0A28
+S5_CSI2_LNRD_FSM = S5 + 0x0A2C
+S5_CSI2_FRAME_LINE = S5 + 0x0A30
+S5_CSI2_HSRX_DBG = S5 + 0x0A38
+MUX0_DBG2 = 0x0D14
+
+
+class i2c_msg(ctypes.Structure):
+    _fields_ = [
+        ("addr", ctypes.c_uint16),
+        ("flags", ctypes.c_uint16),
+        ("len", ctypes.c_uint16),
+        ("buf", ctypes.POINTER(ctypes.c_uint8)),
+    ]
+
+
+class i2c_rdwr_ioctl_data(ctypes.Structure):
+    _fields_ = [
+        ("msgs", ctypes.POINTER(i2c_msg)),
+        ("nmsgs", ctypes.c_uint32),
+    ]
+
+
+def i2c_read16(bus: int, addr: int, reg: int):
+    fd = os.open(f"/dev/i2c-{bus}", os.O_RDWR)
+    try:
+        wbuf = (ctypes.c_uint8 * 2)((reg >> 8) & 0xFF, reg & 0xFF)
+        rbuf = (ctypes.c_uint8 * 1)()
+        msgs = (i2c_msg * 2)(
+            i2c_msg(addr, 0, 2, wbuf),
+            i2c_msg(addr, I2C_M_RD, 1, rbuf),
+        )
+        fcntl.ioctl(fd, I2C_RDWR, i2c_rdwr_ioctl_data(msgs, 2))
+        return rbuf[0]
+    finally:
+        os.close(fd)
+
+
+class Mmio:
+    def __init__(self, base: int, size: int):
+        self.fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
+        self.mm = mmap.mmap(self.fd, size, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=base)
+
+    def r32(self, off: int) -> int:
+        return struct.unpack_from("<I", self.mm, off)[0]
+
+    def w32(self, off: int, val: int):
+        struct.pack_into("<I", self.mm, off, val & 0xFFFFFFFF)
+
+    def close(self):
+        self.mm.close()
+        os.close(self.fd)
+
+
+def cmd_csi_status():
+    dbg = Path("/sys/kernel/debug/15040000.seninf/regs")
+    if not dbg.exists():
+        print("ERROR: debugfs /sys/kernel/debug/15040000.seninf/regs not found")
+        return 1
+    for line in dbg.read_text().splitlines():
+        if any(k in line for k in ("TOP_", "seninf1.", "seninf3.", "seninf5.", "mux0.")):
+            print(line)
+    return 0
+
+
+def cmd_sc501cs_sweep():
+    if os.geteuid() != 0:
+        print("Must run as root")
+        return 1
+
+    # Stop wireplumber & stray processes
+    subprocess.run(["pkill", "-9", "-x", "snapshot"], stderr=subprocess.DEVNULL)
+    subprocess.run(["pkill", "-9", "-x", "cam"], stderr=subprocess.DEVNULL)
+    subprocess.run(
+        ["runuser", "-u", "matthew", "--", "env",
+         "XDG_RUNTIME_DIR=/run/user/1001", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus",
+         "systemctl", "--user", "stop", "wireplumber"],
+        stderr=subprocess.DEVNULL,
+    )
+    time.sleep(0.5)
+
+    # Configure media pipeline for SC501CS (pad 2 -> pad 4 -> camsv0 /dev/video0)
+    for fmt_cmd in [
+        '"sc501cs 2-0036":0 [fmt:SBGGR8_1X8/2592x1944]',
+        '"15040000.seninf":2 [fmt:SBGGR8_1X8/2592x1944]',
+        '"15050000.camsv":0 [fmt:SBGGR8_1X8/2592x1944]',
+    ]:
+        subprocess.run(["media-ctl", "-d", "/dev/media0", "-V", fmt_cmd], check=False)
+
+    # Start v4l2-ctl streaming in background so clocks, power, PHY, and SC501CS stay live
+    v4l = subprocess.Popen(
+        ["v4l2-ctl", "-d", "/dev/video0",
+         "--set-fmt-video=width=2592,height=1944,pixelformat=BA81",
+         "--stream-mmap", "--stream-count=50", "--stream-to=/dev/null"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    time.sleep(1.0)
+
+    try:
+        print("=== 1. Live SC501CS I2C Register Readback (i2c-2 @ 0x36) ===")
+        for reg, desc in [
+            (0x3107, "CHIP_ID_H"),
+            (0x3108, "CHIP_ID_L"),
+            (0x0100, "MODE_SELECT (1=streaming)"),
+            (0x3018, "MIPI_LANE_CTRL"),
+            (0x3019, "MIPI_LANE_EN"),
+            (0x3208, "WIDTH_H"),
+            (0x3209, "WIDTH_L"),
+            (0x320A, "HEIGHT_H"),
+            (0x320B, "HEIGHT_L"),
+            (0x320E, "VTS_H"),
+            (0x320F, "VTS_L"),
+            (0x3038, "PLL_CTRL"),
+        ]:
+            try:
+                val = i2c_read16(2, 0x36, reg)
+                print(f"  0x{reg:04x} ({desc:<25}): 0x{val:02x}")
+            except Exception as e:
+                print(f"  0x{reg:04x} ({desc:<25}): ERR ({e})")
+
+        print("\n=== 2. Live SENINF5 Baseline Registers (via /dev/mem) ===")
+        mm = Mmio(SENINF_BASE, SENINF_SIZE)
+        try:
+            orig_phy = mm.r32(TOP_PHY_CSI2)
+            orig_con24 = mm.r32(S5_MIPI_CON24)
+            orig_ctl = mm.r32(S5_CSI2_CTL)
+            print(f"  TOP_MUX_CTRL  = 0x{mm.r32(TOP_MUX_CTRL):08x}")
+            print(f"  TOP_PHY_CSI2  = 0x{orig_phy:08x}")
+            print(f"  S5_MIPI_CON24 = 0x{orig_con24:08x}")
+            print(f"  S5_CSI2_CTL   = 0x{orig_ctl:08x}")
+            print(f"  S5_LNRC_FSM   = 0x{mm.r32(S5_CSI2_LNRC_FSM):08x}")
+            print(f"  S5_LNRD_FSM   = 0x{mm.r32(S5_CSI2_LNRD_FSM):08x}")
+            print(f"  S5_INT_STATUS = 0x{mm.r32(S5_CSI2_INT_STATUS):08x}")
+            print(f"  S5_DBG_PORT   = 0x{mm.r32(S5_CSI2_DBG_PORT):08x}")
+            print(f"  S5_HSRX_DBG   = 0x{mm.r32(S5_CSI2_HSRX_DBG):08x}")
+            print(f"  MUX0_DBG2     = 0x{mm.r32(MUX0_DBG2):08x}")
+
+            print("\n=== 3. Sweeping CSI2 Clock Lane (CK_SEL_1 0..5) x DPHY_MODE (0=4D1C, 1=2D1C) ===")
+            hits = []
+            for dphy_mode in (0, 1):
+                for ck_sel in range(6):
+                    # TOP_PHY_CSI2: bit31=EN, bit[11:8]=CK_SEL_1, bit[1:0]=DPHY_MODE
+                    phy_val = (orig_phy & ~0x00000F03) | (ck_sel << 8) | dphy_mode | 0x80000000
+                    mm.w32(TOP_PHY_CSI2, phy_val)
+                    # Clear sticky INT_STATUS
+                    mm.w32(S5_CSI2_INT_STATUS, 0xFFFFFFFF)
+                    time.sleep(0.06)
+                    ist = mm.r32(S5_CSI2_INT_STATUS)
+                    dbg = mm.r32(S5_CSI2_DBG_PORT)
+                    lnrc = mm.r32(S5_CSI2_LNRC_FSM)
+                    lnrd = mm.r32(S5_CSI2_LNRD_FSM)
+                    hsrx = mm.r32(S5_CSI2_HSRX_DBG)
+                    m2 = mm.r32(MUX0_DBG2)
+                    flag = " <--- ACTIVITY!" if (dbg != 0 or hsrx != 0 or m2 != 0 or (ist & ~0x300) != 0) else ""
+                    print(f"  mode={dphy_mode} ck={ck_sel}: INT=0x{ist:08x} DBG=0x{dbg:08x} LNRC=0x{lnrc:02x} LNRD=0x{lnrd:08x} HSRX=0x{hsrx:08x} MUX2=0x{m2:08x}{flag}")
+                    if flag:
+                        hits.append((dphy_mode, ck_sel))
+
+            # If we got clock activity, also sweep data lane mux pairs (ln0, ln1 in 0..3)
+            test_modes = hits if hits else [(0, 2), (1, 2)]
+            print("\n=== 4. Sweeping Data Lane Mux (LN0_MUX, LN1_MUX) ===")
+            for dphy_mode, ck_sel in test_modes[:2]:
+                phy_val = (orig_phy & ~0x00000F03) | (ck_sel << 8) | dphy_mode | 0x80000000
+                mm.w32(TOP_PHY_CSI2, phy_val)
+                for ln0 in range(4):
+                    for ln1 in range(4):
+                        if ln0 == ln1:
+                            continue
+                        # MIPI_RX_CON24_CSI0: bits [25:24]=ln0, [27:26]=ln1, [29:28]=ln2, [31:30]=ln3
+                        con24 = (ln0 << 24) | (ln1 << 26)
+                        mm.w32(S5_MIPI_CON24, con24)
+                        mm.w32(S5_CSI2_INT_STATUS, 0xFFFFFFFF)
+                        time.sleep(0.05)
+                        ist = mm.r32(S5_CSI2_INT_STATUS)
+                        dbg = mm.r32(S5_CSI2_DBG_PORT)
+                        fl = mm.r32(S5_CSI2_FRAME_LINE)
+                        m2 = mm.r32(MUX0_DBG2)
+                        if dbg != 0 or fl != 0 or m2 != 0 or (ist & 0xF0FF) != 0:
+                            print(f"  *** LOCK mode={dphy_mode} ck={ck_sel} ln0={ln0} ln1={ln1}: INT=0x{ist:08x} DBG=0x{dbg:08x} FL=0x{fl:08x} MUX2=0x{m2:08x}")
+
+            # Restore
+            mm.w32(TOP_PHY_CSI2, orig_phy)
+            mm.w32(S5_MIPI_CON24, orig_con24)
+        finally:
+            mm.close()
+    finally:
+        v4l.terminate()
+        try:
+            v4l.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            v4l.kill()
+        subprocess.run(
+            ["runuser", "-u", "matthew", "--", "env",
+             "XDG_RUNTIME_DIR=/run/user/1001", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus",
+             "systemctl", "--user", "start", "wireplumber"],
+            stderr=subprocess.DEVNULL,
+        )
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description="TB300FU Live Hardware Pin & Register Prober")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("csi-status", help="Dump live SENINF CSI0/1/2 + MUX0 registers")
+    sub.add_parser("sc501cs-sweep", help="Read SC501CS I2C regs and sweep CSI2 clock/data lane muxes live")
+    p_i2c = sub.add_parser("i2c-dump", help="Read 16-bit sensor registers via I2C")
+    p_i2c.add_argument("bus", type=int)
+    p_i2c.add_argument("addr", type=lambda x: int(x, 0))
+    p_i2c.add_argument("regs", nargs="+", type=lambda x: int(x, 0))
+
+    args = ap.parse_args()
+    if args.cmd == "csi-status":
+        return cmd_csi_status()
+    if args.cmd == "sc501cs-sweep":
+        return cmd_sc501cs_sweep()
+    if args.cmd == "i2c-dump":
+        for r in args.regs:
+            print(f"0x{r:04x}: 0x{i2c_read16(args.bus, args.addr, r):02x}")
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

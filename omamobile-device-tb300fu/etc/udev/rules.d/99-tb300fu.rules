@@ -1,0 +1,16 @@
+# Hide internal Android eMMC partitions from file managers and automount
+KERNEL=="mmcblk0*", ENV{UDISKS_IGNORE}="1"
+
+# Allow i2c group (matthew) to toggle AW87390 speaker amplifiers on i2c-3
+SUBSYSTEM=="i2c-dev", KERNEL=="i2c-3", GROUP="i2c", MODE="0660"
+
+# Allow video group (matthew) to adjust display backlight brightness
+ACTION=="add", SUBSYSTEM=="backlight", RUN+="/bin/chgrp video /sys/class/backlight/%k/brightness", RUN+="/bin/chmod g+w /sys/class/backlight/%k/brightness"
+
+# Allow video group (matthew) full access to V4L2/media camera nodes
+SUBSYSTEM=="media", GROUP="video", MODE="0660"
+SUBSYSTEM=="video4linux", GROUP="video", MODE="0660"
+
+# Allow video group (matthew) to use dma_heap / udmabuf for libcamera SoftISP
+SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0660"
+KERNEL=="udmabuf", GROUP:="video", MODE="0660"

@@ -1,8 +1,10 @@
 #!/bin/sh
-export HOME=/root USER=root LANG=C.UTF-8 XDG_RUNTIME_DIR=/run/user/0
+TARGET_USER=matthew
+TARGET_UID=1001
+TARGET_HOME=/home/matthew
+RUNTIME_DIR="/run/user/$TARGET_UID"
+
 export PATH=/usr/share/omarchy/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-mkdir -p /run/user/0
-chmod 700 /run/user/0
 
 # Ensure GPIO 0 is INPUT so edt_ft5x06 touch IRQ locks cleanly on boot
 python3 - << "PY" 2>/dev/null || true
@@ -36,10 +38,16 @@ done
 done
 
 if [ -n "$DRM_CARD" ]; then
-  systemctl start seatd 2>/dev/null || /usr/local/bin/daemonize /usr/sbin/seatd -g video
-  sleep 0.5
-  /usr/local/bin/daemonize /bin/sh -c "
-    export HOME=/root USER=root LANG=C.UTF-8 XDG_RUNTIME_DIR=/run/user/0
+  systemctl start seatd 2>/dev/null || /usr/local/bin/daemonize /usr/sbin/seatd -g seat
+  systemctl start "user@${TARGET_UID}.service" 2>/dev/null || true
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    [ -S "$RUNTIME_DIR/bus" ] && break
+    sleep 0.5
+  done
+  /usr/local/bin/daemonize /usr/sbin/runuser -u "$TARGET_USER" -- /bin/sh -c "
+    export HOME=$TARGET_HOME USER=$TARGET_USER LOGNAME=$TARGET_USER LANG=C.UTF-8
+    export XDG_RUNTIME_DIR=$RUNTIME_DIR
+    export DBUS_SESSION_BUS_ADDRESS=unix:path=$RUNTIME_DIR/bus
     export PATH=/usr/share/omarchy/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     export OMARCHY_PATH=/usr/share/omarchy
     export AQ_DRM_DEVICES=$DRM_CARD
@@ -50,7 +58,8 @@ if [ -n "$DRM_CARD" ]; then
     unset QSG_RHI_BACKEND
     export NO_AT_BRIDGE=1
     export LIBSEAT_BACKEND=seatd
-    export LP_NUM_THREADS=2; export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; exec /usr/sbin/Hyprland --i-am-really-stupid > /var/log/hyprland-73.log 2>&1
+    export LP_NUM_THREADS=2
+    exec /usr/sbin/Hyprland > /tmp/hyprland-73.log 2>&1
   "
   exit 0
 fi

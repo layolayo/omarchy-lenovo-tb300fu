@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""
+Lenovo Tab M8 4th Gen (TB300FU) Modular Hardware & Desktop Self-Test Suite.
+
+Run all checks:
+    tb300fu-selftest --all
+Run individual checks:
+    tb300fu-selftest kernel display touch audio headphones wifi bluetooth sensors battery camera-front camera-rear suspend desktop
+List available tests:
+    tb300fu-selftest --list
+Include live 3-second s2idle suspend/resume test:
+    tb300fu-selftest --suspend-live
+"""
+
+import argparse
+import fcntl
+import glob
+import os
+import pwd
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+GREEN = "\033[32m"
+RED = "\033[31m"
+YELLOW = "\033[33m"
+CYAN = "\033[36m"
+BOLD = "\033[1m"
+RESET = "\033[0m"
+
+TARGET_USER = "matthew"
+
+
+def get_target_uid() -> int:
+    try:
+        return pwd.getpwnam(TARGET_USER).pw_uid
+    except KeyError:
+        return os.getuid()
+
+
+def run_cmd(cmd, timeout=10, as_user=False, env_extra=None):
+    env = os.environ.copy()
+    uid = get_target_uid()
+    if as_user:
+        user_env = {
+            "HOME": f"/home/{TARGET_USER}",
+            "USER": TARGET_USER,
+            "XDG_RUNTIME_DIR": f"/run/user/{uid}",
+            "DBUS_SESSION_BUS_ADDRESS": f"unix:path=/run/user/{uid}/bus",
+            "WAYLAND_DISPLAY": "wayland-1",
+            "PATH": "/usr/share/omarchy/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        }
+        if env_extra:
+            user_env.update(env_extra)
+        if os.geteuid() == 0:
+            env_pairs = [f"{k}={v}" for k, v in user_env.items()]
+            cmd = ["runuser", "-u", TARGET_USER, "--", "env"] + env_pairs + cmd
+        else:
+            env.update(user_env)
+    elif env_extra:
+        env.update(env_extra)
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        return p.returncode, p.stdout.strip(), p.stderr.strip()
+    except subprocess.TimeoutExpired as e:
+        out = (e.stdout or b"").decode(errors="ignore") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        err = (e.stderr or b"").decode(errors="ignore") if isinstance(e.stderr, bytes) else (e.stderr or "")
+        return 124, out.strip(), f"TIMEOUT after {timeout}s\n{err.strip()}"
+    except Exception as e:
+        return 1, "", str(e)
+
+
+def test_kernel():
+    rc, uname, _ = run_cmd(["uname", "-r"])
+    cpus = os.cpu_count() or 0
+    mem_mb = 0
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith("MemTotal:"):
+            mem_mb = int(line.split()[1]) // 1024
+            break
+    ok = rc == 0 and cpus == 4 and mem_mb > 2000
+    return ok, f"kernel={uname}, cpus={cpus}, ram={mem_mb} MiB"
+
+
+def test_display():
+    cards = sorted(glob.glob("/sys/class/drm/card*/device/uevent"))
+    drm_drv = None
+    for c in cards:
+        txt = Path(c).read_text(errors="ignore")
+        if "mediatek-drm" in txt:
+            drm_drv = "mediatek-drm"
+            break
+    bl_paths = sorted(glob.glob("/sys/class/backlight/*/brightness"))
+    bl_info = "no backlight"
+    bl_ok = False
+    if bl_paths:
+        bp = Path(bl_paths[0])
+        max_b = int((bp.parent / "max_brightness").read_text().strip())
+        cur_b = int(bp.read_text().strip())
+        bl_info = f"{bp.parent.name}={cur_b}/{max_b}"
+        bl_ok = max_b > 0
+    ok = drm_drv == "mediatek-drm" and bl_ok
+    return ok, f"drm={drm_drv}, backlight={bl_info}"
+
+
+def test_touch():
+    bound = Path("/sys/bus/i2c/drivers/edt_ft5x06/0-0038").exists()
+    irq_line = ""
+    for line in Path("/proc/interrupts").read_text().splitlines():
+        if "edt-ft5406" in line or "edt_ft5x06" in line or "ft5x06" in line:
+            irq_line = " ".join(line.split()[:8])
+            break
+    ok = bound and bool(irq_line)
+    return ok, f"bound={bound}, irq=[{irq_line or 'none'}]"
+
+
+def test_audio():
+    cards = Path("/proc/asound/cards").read_text(errors="ignore")
+    has_card = "mt6765" in cards or "lenovo" in cards.lower() or "mt6357" in cards
+    rc, wp, _ = run_cmd(["wpctl", "status"], as_user=True)
+    has_spk = "Internal Speakers" in wp
+    has_mic = "Internal Microphone" in wp
+    ok = has_card and rc == 0 and has_spk and has_mic
+    return ok, f"alsa_card={has_card}, pw_speakers={has_spk}, pw_mic={has_mic}"
+
+
+def test_headphones():
+    i2c_dev = Path("/dev/i2c-3")
+    if not i2c_dev.exists():
+        return False, "/dev/i2c-3 missing"
+    flag = Path("/run/tb300fu-headphones")
+    orig = flag.read_text().strip() if flag.exists() else "0"
+    rc1, _, err1 = run_cmd(["/usr/local/bin/toggle-headphones", "headphones"], as_user=True)
+    time.sleep(0.1)
+    rc2, _, err2 = run_cmd(["/usr/local/bin/toggle-headphones", "speakers"], as_user=True)
+    if orig == "1":
+        run_cmd(["/usr/local/bin/toggle-headphones", "headphones"], as_user=True)
+    # Check AW87390 SYSST (0x59) on 0x58 & 0x59
+    sysst = []
+    try:
+        fd = os.open("/dev/i2c-3", os.O_RDWR)
+        try:
+            for addr in (0x58, 0x59):
+                fcntl.ioctl(fd, 0x0703, addr)
+                os.write(fd, bytes([0x59]))
+                st = os.read(fd, 1)[0]
+                sysst.append(f"0x{addr:02x}:0x{st:02x}")
+        finally:
+            os.close(fd)
+    except Exception as e:
+        sysst.append(f"err:{e}")
+    ok = rc1 == 0 and rc2 == 0
+    return ok, f"toggle_hp={rc1}, toggle_spk={rc2}, sysst=[{', '.join(sysst)}], err={err1 or err2 or 'none'}"
+
+
+def test_wifi():
+    oper = Path("/sys/class/net/wlan0/operstate")
+    state = oper.read_text().strip() if oper.exists() else "missing"
+    rc, ts, _ = run_cmd(["systemctl", "is-active", "tailscaled"])
+    ok = state == "up" and ts == "active"
+    return ok, f"wlan0={state}, tailscaled={ts}"
+
+
+def test_bluetooth():
+    hci = Path("/sys/class/bluetooth/hci0").exists()
+    rc, bt_svc, _ = run_cmd(["systemctl", "is-active", "bluetooth"])
+    rc2, mtk_bt, _ = run_cmd(["systemctl", "is-active", "mtk-bt"])
+    ok = hci and bt_svc == "active"
+    return ok, f"hci0={hci}, bluetooth={bt_svc}, mtk-bt={mtk_bt}"
+
+
+def test_sensors():
+    _, svc, _ = run_cmd(["systemctl", "is-active", "tb300fu-autorotate"])
+    rc, orient, _ = run_cmd([
+        "busctl", "get-property", "net.hadess.SensorProxy",
+        "/net/hadess/SensorProxy", "net.hadess.SensorProxy",
+        "AccelerometerOrientation",
+    ])
+    ok = svc == "active" and rc == 0 and bool(orient)
+    return ok, f"autorotate={svc}, orientation={orient or 'unavailable'}"
+
+
+def test_battery():
+    bats = sorted(glob.glob("/sys/class/power_supply/*/capacity"))
+    if not bats:
+        return False, "no battery power_supply found"
+    b = Path(bats[0]).parent
+    cap = (b / "capacity").read_text().strip()
+    status = (b / "status").read_text().strip() if (b / "status").exists() else "?"
+    volt = "?"
+    if (b / "voltage_now").exists():
+        volt = f"{int((b / 'voltage_now').read_text().strip()) / 1e6:.2f}V"
+    return True, f"{b.name}: {cap}% ({status}, {volt})"
+
+
+def _test_camera(cam_idx: int, label: str):
+    # Temporarily pause wireplumber so cam has exclusive access to /dev/video0
+    run_cmd(["systemctl", "--user", "stop", "wireplumber"], as_user=True)
+    time.sleep(0.4)
+    try:
+        rc, out, err = run_cmd(
+            ["cam", "-c", str(cam_idx), "--capture=2"],
+            timeout=6,
+            as_user=True,
+            env_extra={"LIBCAMERA_SOFTISP_MODE": "cpu"},
+        )
+        combined = f"{out}\n{err}"
+        fps_line = ""
+        for line in combined.splitlines():
+            if "fps)" in line and "seq: 000001" in line:
+                fps_line = line.strip()
+        if rc == 0 and fps_line:
+            return True, f"{label}: {fps_line}"
+        # Gather seninf debugfs snapshot on failure
+        diag = ""
+        dbg = Path("/sys/kernel/debug/15040000.seninf/regs")
+        if dbg.exists():
+            prefix = "seninf1." if cam_idx == 1 else "seninf5."
+            lines = [
+                l.strip() for l in dbg.read_text(errors="ignore").splitlines()
+                if "TOP_MUX_CTRL" in l or "mux0.MUX_DEBUG_2" in l or (
+                    prefix in l and any(k in l for k in ("CSI2_INT_STATUS", "CSI2_DBG_PORT", "CSI2_LNRC_FSM", "CSI2_LNRD_FSM"))
+                )
+            ]
+            diag = " | " + "; ".join(lines[:7])
+        return False, f"{label}: rc={rc} (no frames){diag}"
+    finally:
+        run_cmd(["systemctl", "--user", "start", "wireplumber"], as_user=True)
+        time.sleep(0.8)
+
+
+def test_camera_front():
+    return _test_camera(1, "gc02m1 (2MP front)")
+
+
+def test_camera_rear():
+    return _test_camera(2, "sc501cs (5MP rear)")
+
+
+def test_suspend(live=False):
+    mem_sleep = Path("/sys/power/mem_sleep").read_text().strip()
+    is_s2idle = "[s2idle]" in mem_sleep
+    if not live:
+        return is_s2idle, f"mem_sleep='{mem_sleep}' (pass --suspend-live for 3s rtcwake test)"
+    if os.geteuid() != 0:
+        return False, "--suspend-live requires root"
+    rc, out, err = run_cmd(["rtcwake", "-m", "freeze", "-s", "3"], timeout=15)
+    return (rc == 0 and is_s2idle), f"mem_sleep='{mem_sleep}', rtcwake_rc={rc} {err}"
+
+
+def test_desktop():
+    rc_h, hp, _ = run_cmd(["pgrep", "-u", TARGET_USER, "-x", "Hyprland"])
+    rc_q, qp, _ = run_cmd(["pgrep", "-u", TARGET_USER, "-x", "quickshell"])
+    has_naut = shutil.which("nautilus") is not None
+    has_snap = shutil.which("snapshot") is not None
+    _, wp, _ = run_cmd(["wpctl", "status"], as_user=True)
+    has_pw_cam = "gc02m1" in wp and "sc501cs" in wp
+    udev_ok = Path("/etc/udev/rules.d/99-tb300fu.rules").exists()
+    ok = rc_h == 0 and rc_q == 0 and has_naut and has_snap and has_pw_cam and udev_ok
+    return ok, f"user={TARGET_USER}, Hyprland={rc_h==0}, quickshell={rc_q==0}, nautilus={has_naut}, snapshot={has_snap}, pw_cams={has_pw_cam}, udev={udev_ok}"
+
+
+TESTS = {
+    "kernel": test_kernel,
+    "display": test_display,
+    "touch": test_touch,
+    "audio": test_audio,
+    "headphones": test_headphones,
+    "wifi": test_wifi,
+    "bluetooth": test_bluetooth,
+    "sensors": test_sensors,
+    "battery": test_battery,
+    "camera-front": test_camera_front,
+    "camera-rear": test_camera_rear,
+    "suspend": test_suspend,
+    "desktop": test_desktop,
+}
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Lenovo Tab M8 (TB300FU) modular hardware & desktop self-test suite")
+    ap.add_argument("tests", nargs="*", help=f"Tests to run ({', '.join(TESTS.keys())})")
+    ap.add_argument("--all", action="store_true", help="Run all tests")
+    ap.add_argument("--list", action="store_true", help="List available tests")
+    ap.add_argument("--suspend-live", action="store_true", help="Actually trigger a 3-second s2idle suspend/wake")
+    args = ap.parse_args()
+
+    if args.list:
+        for name in TESTS:
+            print(name)
+        return 0
+
+    selected = list(TESTS.keys()) if (args.all or not args.tests) else args.tests
+    if args.suspend_live and "suspend" not in selected:
+        selected.append("suspend")
+
+    unknown = [t for t in selected if t not in TESTS]
+    if unknown:
+        print(f"{RED}Unknown test(s): {', '.join(unknown)}{RESET}")
+        print(f"Available: {', '.join(TESTS.keys())}")
+        return 2
+
+    print(f"{BOLD}{CYAN}=== Lenovo Tab M8 (TB300FU) Self-Test Suite ==={RESET}")
+    passed = 0
+    failed = 0
+    for name in selected:
+        t0 = time.monotonic()
+        try:
+            if name == "suspend":
+                ok, detail = test_suspend(live=args.suspend_live)
+            else:
+                ok, detail = TESTS[name]()
+        except Exception as e:
+            ok, detail = False, f"exception: {e}"
+        dt = time.monotonic() - t0
+        status = f"{GREEN}PASS{RESET}" if ok else f"{RED}FAIL{RESET}"
+        print(f"  [{status}] {BOLD}{name:<13}{RESET} ({dt:4.1f}s)  {detail}")
+        if ok:
+            passed += 1
+        else:
+            failed += 1
+
+    print(f"\n{BOLD}Summary:{RESET} {GREEN}{passed} passed{RESET}, {RED if failed else GREEN}{failed} failed{RESET}")
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

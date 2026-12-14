@@ -1,2 +1,2 @@
 #!/bin/sh
-exec /usr/bin/chromium --no-sandbox --ozone-platform=wayland --disable-gpu --disable-gpu-compositing --enable-low-end-device-mode --disable-smooth-scrolling --renderer-process-limit=2 "$@"
+exec /usr/bin/chromium --ozone-platform=wayland --disable-gpu --disable-gpu-compositing --enable-low-end-device-mode --disable-smooth-scrolling --renderer-process-limit=2 "$@"
