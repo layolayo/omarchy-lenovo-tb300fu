@@ -15,8 +15,11 @@ Include live 3-second s2idle suspend/resume test:
 import argparse
 import fcntl
 import glob
+import json
+import math
 import os
 import pwd
+import re
 import shutil
 import subprocess
 import sys
@@ -262,18 +265,200 @@ def test_desktop():
     return ok, f"user={TARGET_USER}, Hyprland={rc_h==0}, quickshell={rc_q==0}, nautilus={has_naut}, snapshot={has_snap}, pw_cams={has_pw_cam}, udev={udev_ok}"
 
 
+def _find_iio_by_name(target: str):
+    for d in sorted(glob.glob("/sys/bus/iio/devices/iio:device*")):
+        p = Path(d)
+        name_p = p / "name"
+        if name_p.exists() and name_p.read_text(errors="ignore").strip() == target:
+            return p
+    return None
+
+
+def test_accelerometer():
+    dev = _find_iio_by_name("mc3416")
+    if not dev:
+        return False, "mc3416 IIO device not found"
+    x = int((dev / "in_accel_x_raw").read_text().strip())
+    y = int((dev / "in_accel_y_raw").read_text().strip())
+    z = int((dev / "in_accel_z_raw").read_text().strip())
+    mag = math.sqrt(x * x + y * y + z * z)
+    rc, has_acc, _ = run_cmd([
+        "busctl", "get-property", "net.hadess.SensorProxy",
+        "/net/hadess/SensorProxy", "net.hadess.SensorProxy",
+        "HasAccelerometer",
+    ])
+    ok = mag > 1000 and rc == 0 and "true" in has_acc
+    return ok, f"{dev.name}=mc3416 xyz=({x},{y},{z}) |g|={mag:.0f}, SensorProxy={has_acc}"
+
+
+def test_als_proximity():
+    dev = _find_iio_by_name("stk3310")
+    if not dev:
+        return False, "stk3310 IIO device not found"
+    lux = int((dev / "in_illuminance_raw").read_text().strip())
+    prox = int((dev / "in_proximity_raw").read_text().strip())
+    rc1, has_als, _ = run_cmd([
+        "busctl", "get-property", "net.hadess.SensorProxy",
+        "/net/hadess/SensorProxy", "net.hadess.SensorProxy",
+        "HasAmbientLight",
+    ])
+    rc2, has_prox, _ = run_cmd([
+        "busctl", "get-property", "net.hadess.SensorProxy",
+        "/net/hadess/SensorProxy", "net.hadess.SensorProxy",
+        "HasProximity",
+    ])
+    has_toggle = Path("/usr/local/bin/toggle-autobrightness").exists()
+    ok = rc1 == 0 and "true" in has_als and rc2 == 0 and "true" in has_prox and has_toggle
+    return ok, f"{dev.name}=stk3310 lux_raw={lux}, prox_raw={prox}, ALS={has_als}, Prox={has_prox}"
+
+
+def test_typec_otg():
+    port0 = Path("/sys/class/typec/port0")
+    role_sw = Path("/sys/class/usb_role/11200000.usb-role-switch/role")
+    rc, out, err = run_cmd(["/usr/local/bin/tb300fu-usb-role", "status"])
+    data = {}
+    if rc == 0 and out:
+        try:
+            data = json.loads(out)
+        except Exception:
+            pass
+    ok = (
+        port0.exists()
+        and role_sw.exists()
+        and data.get("typec_available") is True
+        and data.get("role_switch_available") is True
+    )
+    return ok, f"port0={port0.exists()}, role={data.get('usb_role','?')}, power={data.get('power_role','?')}, data={data.get('data_role','?')}, orient={data.get('orientation','?')}"
+
+
+def test_jack_detect():
+    ev_dev = None
+    for name_p in sorted(glob.glob("/sys/class/input/event*/device/name")):
+        if "Headphone Jack" in Path(name_p).read_text(errors="ignore"):
+            ev_dev = f"/dev/input/{Path(name_p).parent.parent.name}"
+            break
+    _, svc, _ = run_cmd(["systemctl", "is-active", "tb300fu-jackd"])
+    raw_sw = None
+    if ev_dev and Path(ev_dev).exists():
+        buf = bytearray(8)
+        with open(ev_dev, "rb") as f:
+            fcntl.ioctl(f, 0x8008451B, buf, True)
+            raw_sw = bool(buf[0] & (1 << 2))
+    ok = bool(ev_dev) and raw_sw is not None and svc == "active"
+    return ok, f"input={ev_dev or 'missing'}, raw_sw={raw_sw}, jackd={svc}"
+
+
+def test_gnss():
+    has_dev = Path("/dev/stpgps").exists()
+    has_pty = Path("/run/tb300fu-gps-nmea").exists()
+    _, gps_svc, _ = run_cmd(["systemctl", "is-active", "tb300fu-gps"])
+    _, gpsd_svc, _ = run_cmd(["systemctl", "is-active", "gpsd"])
+    rc, out, _ = run_cmd(["/usr/local/bin/omamobile-gnss", "status"])
+    data = {}
+    if rc == 0 and out:
+        try:
+            data = json.loads(out)
+        except Exception:
+            pass
+    ok = has_dev and has_pty and gps_svc == "active" and gpsd_svc == "active" and data.get("available") is True
+    return ok, f"/dev/stpgps={has_dev}, pty={has_pty}, bridge={gps_svc}, gpsd={gpsd_svc}"
+
+
+def test_charger_ctl():
+    rc, out, _ = run_cmd(["/usr/local/bin/tb300fu-charger-ctl", "status"])
+    data = {}
+    if rc == 0 and out:
+        try:
+            data = json.loads(out)
+        except Exception:
+            pass
+    chg_v = Path("/sys/class/power_supply/bq256xx-charger/constant_charge_voltage")
+    chg_c = Path("/sys/class/power_supply/bq256xx-charger/constant_charge_current")
+    ok = (
+        rc == 0
+        and "capacity_pct" in data
+        and "charge_limit_pct" in data
+        and chg_v.exists()
+        and chg_c.exists()
+    )
+    return ok, f"cap={data.get('capacity_pct')}%, limit={data.get('charge_limit_pct')}%, cur={data.get('charge_current_ma')}mA, temp={data.get('temp_c')}C"
+
+
+def test_power_profiles():
+    rc, out, _ = run_cmd(["/usr/local/bin/tb300fu-power-profile", "status"])
+    data = {}
+    if rc == 0 and out:
+        try:
+            data = json.loads(out)
+        except Exception:
+            pass
+    avail = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors").read_text(errors="ignore").split()
+    has_govs = all(g in avail for g in ("powersave", "schedutil", "performance"))
+    ok = rc == 0 and has_govs and len(data.get("freqs_mhz", [])) == 4
+    return ok, f"profile={data.get('profile','?')}, gov={data.get('governor','?')}, freqs={data.get('freqs_mhz', [])}"
+
+
+def test_camera_af():
+    rc_m, out_m, _ = run_cmd(["media-ctl", "-d", "/dev/media0", "-p"])
+    lens_dev = None
+    cur = None
+    for line in out_m.splitlines():
+        m = re.match(r"^- entity \d+:\s+([^\(]+)", line)
+        if m:
+            cur = m.group(1).strip().lower()
+            continue
+        m2 = re.search(r"device node name\s+(/dev/v4l-subdev\d+)", line)
+        if m2 and cur and ("dw9714" in cur or "lens" in cur):
+            lens_dev = m2.group(1)
+            break
+    if not lens_dev:
+        return False, "dw9714 lens subdev not found in /dev/media0"
+    rc_g, orig_out, _ = run_cmd(["v4l2-ctl", "-d", lens_dev, "--get-ctrl=focus_absolute"])
+    m_orig = re.search(r"focus_absolute:\s*(\d+)", orig_out)
+    orig = int(m_orig.group(1)) if m_orig else 450
+    target = 520 if orig != 520 else 420
+    rc_s, _, _ = run_cmd(["v4l2-ctl", "-d", lens_dev, f"--set-ctrl=focus_absolute={target}"])
+    rc_v, ver_out, _ = run_cmd(["v4l2-ctl", "-d", lens_dev, "--get-ctrl=focus_absolute"])
+    run_cmd(["v4l2-ctl", "-d", lens_dev, f"--set-ctrl=focus_absolute={orig}"])
+    m_ver = re.search(r"focus_absolute:\s*(\d+)", ver_out)
+    got = int(m_ver.group(1)) if m_ver else -1
+    ok = rc_g == 0 and rc_s == 0 and rc_v == 0 and got == target
+    return ok, f"subdev={lens_dev}, move {orig}->{got}->{orig}"
+
+
+def test_apps():
+    has_cam = Path("/usr/local/bin/camarchy").exists()
+    has_ctl = Path("/usr/local/bin/tb300fu-controls").exists()
+    has_d1 = Path("/usr/share/applications/camarchy.desktop").exists()
+    has_d2 = Path("/usr/share/applications/tb300fu-controls.desktop").exists()
+    has_y1 = Path("/usr/share/libcamera/ipa/simple/gc02m1.yaml").exists()
+    has_y2 = Path("/usr/share/libcamera/ipa/simple/sc501cs.yaml").exists()
+    rc_gst, _, _ = run_cmd(["gst-inspect-1.0", "libcamerasrc"])
+    ok = all([has_cam, has_ctl, has_d1, has_d2, has_y1, has_y2, rc_gst == 0])
+    return ok, f"camarchy={has_cam}, controls={has_ctl}, desktops={has_d1 and has_d2}, ipa_yaml={has_y1 and has_y2}, libcamerasrc={rc_gst==0}"
+
+
 TESTS = {
     "kernel": test_kernel,
     "display": test_display,
     "touch": test_touch,
     "audio": test_audio,
     "headphones": test_headphones,
+    "jack-detect": test_jack_detect,
     "wifi": test_wifi,
     "bluetooth": test_bluetooth,
+    "gnss": test_gnss,
     "sensors": test_sensors,
+    "accelerometer": test_accelerometer,
+    "als-proximity": test_als_proximity,
+    "typec-otg": test_typec_otg,
     "battery": test_battery,
+    "charger-ctl": test_charger_ctl,
+    "power-profiles": test_power_profiles,
     "camera-front": test_camera_front,
     "camera-rear": test_camera_rear,
+    "camera-af": test_camera_af,
+    "apps": test_apps,
     "suspend": test_suspend,
     "desktop": test_desktop,
 }
@@ -316,7 +501,7 @@ def main():
             ok, detail = False, f"exception: {e}"
         dt = time.monotonic() - t0
         status = f"{GREEN}PASS{RESET}" if ok else f"{RED}FAIL{RESET}"
-        print(f"  [{status}] {BOLD}{name:<13}{RESET} ({dt:4.1f}s)  {detail}")
+        print(f"  [{status}] {BOLD}{name:<15}{RESET} ({dt:4.1f}s)  {detail}")
         if ok:
             passed += 1
         else:
