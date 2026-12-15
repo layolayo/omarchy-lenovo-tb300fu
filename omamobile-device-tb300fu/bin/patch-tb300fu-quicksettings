@@ -211,6 +211,24 @@ if changed:
     p.write_text(text)
     print("Applied TB300FU QuickSettings.qml layout patch")
 
+# Fix Clear All notifications when Omarchy's notifications IPC lacks forget()/clear():
+# truncate history.json to [] directly after dismissAll so cleared notifications do not return.
+old_clear = (
+    '      "if [ -e \\"$2/history.json\\" ]; then shell=$1; shift 2; qs ipc -p \\"$shell\\" call notifications dismissAll; "\n'
+    '      + "for name; do qs ipc -p \\"$shell\\" call notifications forget \\"$name\\"; done; "\n'
+    '      + "else qs ipc -p \\"$1\\" call notifications dismissAll; qs ipc -p \\"$1\\" call notifications clear; fi; exit 0",'
+)
+new_clear = (
+    '      "if [ -e \\"$2/history.json\\" ]; then shell=$1; dir=$2; shift 2; qs ipc -p \\"$shell\\" call notifications dismissAll; "\n'
+    '      + "for name; do qs ipc -p \\"$shell\\" call notifications forget \\"$name\\" 2>/dev/null || true; done; "\n'
+    '      + "printf \\"[]\\" > \\"$dir/history.json\\"; "\n'
+    '      + "else qs ipc -p \\"$1\\" call notifications dismissAll; qs ipc -p \\"$1\\" call notifications clear 2>/dev/null || true; fi; exit 0",'
+)
+qtxt = p.read_text()
+if old_clear in qtxt:
+    p.write_text(qtxt.replace(old_clear, new_clear, 1))
+    print("Applied TB300FU Clear All notifications fix to QuickSettings.qml")
+
 # Ensure idle lock turns off display (DPMS + bl_power=4) even when omarchy.lock is disabled
 lock_bin = Path("/usr/share/omarchy/bin/omarchy-system-lock")
 if lock_bin.exists():
