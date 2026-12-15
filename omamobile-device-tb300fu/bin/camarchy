@@ -420,7 +420,7 @@ class CamarchyWindow(Adw.ApplicationWindow):
             f"videocrop name=crop top=0 bottom=0 left=0 right=0 ! "
         )
         if not record_path:
-            return base + "videoconvert ! gtk4paintablesink name=sink"
+            return base + "queue max-size-buffers=2 leaky=downstream ! videoconvert ! gtk4paintablesink name=sink"
         escaped = str(record_path).replace('"', '\\"')
         return (
             base

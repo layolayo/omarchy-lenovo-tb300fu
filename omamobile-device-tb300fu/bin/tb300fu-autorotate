@@ -123,11 +123,15 @@ class AlsPsReader:
         self.scale = 1.0
         if self.iio_dev is not None:
             try:
-                sf = self.iio_dev / "in_illuminance_scale"
-                if sf.exists():
-                    self.scale = float(sf.read_text().strip())
+                # Increase integration time from 94 ms to 378 ms to compensate for
+                # the tinted front glass bezel on Lenovo Tab M8 4th Gen.
+                itf = self.iio_dev / "in_illuminance_integration_time"
+                if itf.exists():
+                    itf.write_text("0.378880\n")
             except Exception:
-                self.scale = 1.0
+                pass
+            # Behind tinted bezel glass, raw counts at 378 ms integration map ~1:1 to room lux.
+            self.scale = 1.0
         else:
             try:
                 self.fd = os.open("/dev/i2c-6", os.O_RDWR)
@@ -317,14 +321,15 @@ def poll_loop(proxy: SensorProxy, accel: AccelReader, alsps: AlsPsReader):
 
     def set_display_power(on: bool) -> None:
         try:
-            sig = hypr_sig()
+            henv = hypr_env()
+            sig = henv.get("HYPRLAND_INSTANCE_SIGNATURE")
             if not sig:
                 return
             subprocess.run(
                 [
-                    "runuser", "-u", USER, "--", "env",
+                    "runuser", "-u", "matthew", "--", "env",
                     "PATH=/usr/share/omarchy/bin:/usr/local/bin:/usr/bin:/bin",
-                    f"XDG_RUNTIME_DIR=/run/user/{UID}",
+                    "XDG_RUNTIME_DIR=/run/user/1001",
                     f"HYPRLAND_INSTANCE_SIGNATURE={sig}",
                     "/usr/share/omarchy/bin/omarchy-brightness-display",
                     "on" if on else "off",
@@ -394,14 +399,17 @@ def poll_loop(proxy: SensorProxy, accel: AccelReader, alsps: AlsPsReader):
                     except Exception:
                         pass
 
-                # 3. Cover / Pocket Proximity Screen-Off (2-tick ~2.1s debounce)
+                # 3. Cover / Pocket Screen-Off (2-tick ~2.1s debounce; triggers on
+                #    either IR proximity OR covered ambient light sensor lux <= 2)
                 if is_cover_sleep_enabled():
-                    if prox_near:
+                    covered = prox_near or (lux <= 2.0)
+                    uncovered = (not prox_near) and (lux >= 6.0)
+                    if covered:
                         prox_near_streak += 1
                         if prox_near_streak >= 2 and not cover_blanked:
                             set_display_power(False)
                             cover_blanked = True
-                    else:
+                    elif uncovered:
                         prox_near_streak = 0
                         if cover_blanked:
                             set_display_power(True)
