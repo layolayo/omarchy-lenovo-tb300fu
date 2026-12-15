@@ -27,7 +27,9 @@ def is_enabled() -> bool:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    return res.returncode == 0
+    if res.returncode == 0:
+        return True
+    return os.path.exists("/run/tb300fu-gps-nmea")
 
 
 def set_enabled(enable: bool) -> None:

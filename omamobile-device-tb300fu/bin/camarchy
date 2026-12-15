@@ -15,6 +15,7 @@ Features:
   - Save / Reset per-camera defaults (~/.config/camarchy/defaults.json)
 """
 
+import gc
 import json
 import os
 import re
@@ -135,11 +136,11 @@ def v4l2_get_range(dev: str, ctrl: str, fallback):
     return fallback
 
 
-def compute_sharpness_from_bgra(buf: bytes, w: int, h: int, roi_cx: float = 0.5, roi_cy: float = 0.5) -> float:
+def compute_sharpness_from_bgra(buf: bytes, w: int, h: int, roi_cx: float = 0.5, roi_cy: float = 0.5, stride: int | None = None) -> float:
     """Compute fast edge-gradient sharpness score on a 25% ROI around (roi_cx, roi_cy)."""
     if not buf or w < 16 or h < 16:
         return 0.0
-    stride = w * 4
+    stride = stride or (w * 4)
     rx0 = max(2, int(w * (roi_cx - 0.15)))
     rx1 = min(w - 2, int(w * (roi_cx + 0.15)))
     ry0 = max(2, int(h * (roi_cy - 0.15)))
@@ -348,10 +349,10 @@ class CamarchyWindow(Adw.ApplicationWindow):
         save_row.set_homogeneous(True)
         panel.append(save_row)
 
-        als_btn = Gtk.Button(label="ALS Auto")
-        als_btn.set_size_request(-1, 46)
-        als_btn.connect("clicked", self._on_als_auto_clicked)
-        save_row.append(als_btn)
+        self.als_btn = Gtk.Button(label="ALS Auto")
+        self.als_btn.set_size_request(-1, 46)
+        self.als_btn.connect("clicked", self._on_als_auto_clicked)
+        save_row.append(self.als_btn)
 
         save_btn = Gtk.Button(label="Save Default")
         save_btn.set_size_request(-1, 46)
@@ -388,6 +389,9 @@ class CamarchyWindow(Adw.ApplicationWindow):
         if self.rec_timer_id:
             GLib.source_remove(self.rec_timer_id)
             self.rec_timer_id = None
+        # Detach paintable from GtkPicture BEFORE tearing down gtk4paintablesink
+        # to prevent GTK4 software-renderer use-after-free SIGSEGV on camera switch.
+        self.picture.set_paintable(None)
         if self.pipeline:
             if self.recording:
                 # Send EOS so WebM container finalises cleanly
@@ -399,10 +403,15 @@ class CamarchyWindow(Adw.ApplicationWindow):
                 self.rec_lbl.set_visible(False)
                 self.rec_btn.set_label("Record Video")
                 self.rec_btn.remove_css_class("destructive-action")
+            bus = self.pipeline.get_bus()
+            if bus:
+                bus.remove_signal_watch()
             self.pipeline.set_state(Gst.State.NULL)
+            self.pipeline.get_state(2 * Gst.SECOND)
             self.pipeline = None
             self.crop_elem = None
             self.paintable_sink = None
+            gc.collect()
 
     def _build_pipeline_string(self, cam_id: str, record_path: Path | None = None) -> str:
         base = (
@@ -461,6 +470,8 @@ class CamarchyWindow(Adw.ApplicationWindow):
             has_lens = (which == "rear" and "lens" in self.subdevs)
             self.focus_box.set_visible(has_lens)
             self.af_btn.set_sensitive(has_lens)
+            self.af_btn.set_label("Auto Focus" if has_lens else "Fixed Focus")
+            self.af_btn.remove_css_class("suggested-action")
             if has_lens:
                 fval = int(d.get("focus", 450))
                 self.focus_scale.set_value(fval)
@@ -559,9 +570,11 @@ class CamarchyWindow(Adw.ApplicationWindow):
         if not renderer:
             return 0.0
         tex = renderer.render_texture(node, None)
-        data = tex.download_bytes()
-        buf = data.get_data()
-        return compute_sharpness_from_bgra(buf, tex.get_width(), tex.get_height(), self.af_roi[0], self.af_roi[1])
+        dl = Gdk.TextureDownloader.new(tex)
+        dl.set_format(Gdk.MemoryFormat.B8G8R8A8)
+        gbytes, stride = dl.download_bytes()
+        buf = gbytes.get_data()
+        return compute_sharpness_from_bgra(buf, tex.get_width(), tex.get_height(), self.af_roi[0], self.af_roi[1], stride=stride)
 
     def _start_autofocus(self, roi_x: float = 0.5, roi_y: float = 0.5):
         if self.af_running or self.active_cam != "rear" or "lens" not in self.subdevs:
@@ -572,21 +585,45 @@ class CamarchyWindow(Adw.ApplicationWindow):
         self.af_steps = [120, 260, 400, 540, 680, 820]
         self.af_scores = []
         self.af_btn.set_sensitive(False)
-        self.status_lbl.set_text("Focusing...")
+        self.af_btn.add_css_class("suggested-action")
+        self.af_btn.set_label("Focusing...")
+        alloc = self.picture.get_allocation()
+        if alloc.width > 0 and alloc.height > 0:
+            self._show_reticle(int(alloc.width * roi_x - 38), int(alloc.height * roi_y - 38), locked=False)
+        self.status_lbl.set_text("Auto Focus: sweeping...")
         self._step_autofocus()
+
+    def _finish_autofocus_ui(self, label_text: str):
+        self.af_running = False
+        has_lens = (self.active_cam == "rear" and "lens" in self.subdevs)
+        self.af_btn.set_sensitive(has_lens)
+        self.af_btn.set_label(label_text)
+        def _reset_btn():
+            if not self.af_running:
+                self.af_btn.remove_css_class("suggested-action")
+                self.af_btn.set_label("Auto Focus" if (self.active_cam == "rear" and "lens" in self.subdevs) else "Fixed Focus")
+            return False
+        GLib.timeout_add(1600, _reset_btn)
 
     def _step_autofocus(self):
         if not self.af_running or self.active_cam != "rear" or "lens" not in self.subdevs:
-            self.af_running = False
-            self.af_btn.set_sensitive(self.active_cam == "rear" and "lens" in self.subdevs)
+            self._finish_autofocus_ui("Auto Focus")
             return False
         idx = len(self.af_scores)
         if idx < len(self.af_steps):
             pos = self.af_steps[idx]
             v4l2_set(self.subdevs["lens"], "focus_absolute", pos)
-            GLib.timeout_add(160, self._sample_autofocus, pos)
+            self.updating_ui = True
+            try:
+                self.focus_scale.set_value(pos)
+                self.focus_val.set_text(str(pos))
+            finally:
+                self.updating_ui = False
+            self.af_btn.set_label(f"Focus {pos}...")
+            self.status_lbl.set_text(f"Auto Focus: testing {pos}...")
+            GLib.timeout_add(150, self._sample_autofocus, pos)
         else:
-            best_pos, _best_score = max(self.af_scores, key=lambda item: item[1])
+            best_pos, _best_score = max(self.af_scores, key=lambda item: item[1]) if self.af_scores else (450, 0.0)
             if self.af_stage == 1:
                 self.af_stage = 2
                 lo = max(0, best_pos - 90)
@@ -602,8 +639,7 @@ class CamarchyWindow(Adw.ApplicationWindow):
                     self.focus_val.set_text(str(best_pos))
                 finally:
                     self.updating_ui = False
-                self.af_running = False
-                self.af_btn.set_sensitive(True)
+                self._finish_autofocus_ui(f"Locked {best_pos}")
                 self.status_lbl.set_text(f"Focus locked: {best_pos}")
                 if self.af_reticle.get_visible():
                     self.af_reticle.remove_css_class("af-reticle")
@@ -615,7 +651,12 @@ class CamarchyWindow(Adw.ApplicationWindow):
     def _sample_autofocus(self, pos: int):
         if not self.af_running:
             return False
-        score = self._measure_current_sharpness()
+        try:
+            score = self._measure_current_sharpness()
+        except Exception as e:
+            self.status_lbl.set_text(f"AF error: {e}")
+            self._finish_autofocus_ui("Auto Focus")
+            return False
         self.af_scores.append((pos, score))
         self._step_autofocus()
         return False
@@ -644,7 +685,9 @@ class CamarchyWindow(Adw.ApplicationWindow):
         self.crop_elem.set_property("top", crop_h)
         self.crop_elem.set_property("bottom", crop_h)
         label = "Rear 5 MP (SC501CS)" if self.active_cam == "rear" else "Front 2 MP (GC02M1)"
-        self.status_lbl.set_text(f"{label}  •  {z:.1f}x")
+        lux = read_ambient_lux()
+        lux_txt = f"  •  {lux} lx" if lux is not None else ""
+        self.status_lbl.set_text(f"{label}  •  {z:.1f}x{lux_txt}")
 
     def _on_zoom_changed(self, scale):
         if self.updating_ui:
@@ -677,7 +720,14 @@ class CamarchyWindow(Adw.ApplicationWindow):
 
     def _on_switch_cam(self, _btn):
         nxt = "front" if self.active_cam == "rear" else "rear"
-        self._start_camera(nxt)
+        self.switch_btn.set_sensitive(False)
+        self.status_lbl.set_text(f"Switching to {nxt} camera...")
+        self._stop_pipeline()
+        def _finish_switch():
+            self._start_camera(nxt)
+            self.switch_btn.set_sensitive(True)
+            return False
+        GLib.timeout_add(300, _finish_switch)
 
     def _on_take_photo(self, _btn):
         if not self.paintable_sink:
@@ -705,6 +755,8 @@ class CamarchyWindow(Adw.ApplicationWindow):
         lux = read_ambient_lux()
         if lux is None:
             self.status_lbl.set_text("Ambient light sensor unavailable")
+            self.als_btn.set_label("No ALS")
+            GLib.timeout_add(1500, lambda: (self.als_btn.set_label("ALS Auto"), False)[1])
             return
         # Map STK3311A ambient lux to smart exposure & gain presets per sensor
         if self.active_cam == "rear":
@@ -727,8 +779,19 @@ class CamarchyWindow(Adw.ApplicationWindow):
                 exp, gain = 250, 1
         self.exp_scale.set_value(exp)
         self.gain_scale.set_value(gain)
+        subdev = self.subdevs.get(self.active_cam)
+        if subdev:
+            v4l2_set(subdev, "exposure", exp)
+            v4l2_set(subdev, "analogue_gain", gain)
         label = "Rear 5 MP (SC501CS)" if self.active_cam == "rear" else "Front 2 MP (GC02M1)"
         self.status_lbl.set_text(f"{label}  •  {self.zoom:.1f}x  •  {lux} lx (ALS)")
+        self.als_btn.add_css_class("suggested-action")
+        self.als_btn.set_label(f"ALS {lux} lx")
+        def _reset_als():
+            self.als_btn.remove_css_class("suggested-action")
+            self.als_btn.set_label("ALS Auto")
+            return False
+        GLib.timeout_add(1800, _reset_als)
 
     def _on_save_clicked(self, _btn):
         entry = {

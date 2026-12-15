@@ -157,7 +157,7 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         self.autobright_row.connect("notify::active", self._on_autobright_toggled)
         disp_group.add(self.autobright_row)
 
-        self.als_row = Adw.ActionRow(title="Ambient Light &amp; Proximity", subtitle="Reading...")
+        self.als_row = Adw.ActionRow(title="Ambient Light &amp; Proximity (Live Sensor Readout)", subtitle="Reading...")
         disp_group.add(self.als_row)
 
         self.autorot_row = Adw.SwitchRow(title="Auto-Rotation", subtitle="Rotate display &amp; touch automatically from 3-axis accelerometer")
