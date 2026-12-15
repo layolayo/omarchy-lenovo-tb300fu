@@ -210,3 +210,20 @@ if "autoBrightness" not in text:
 if changed:
     p.write_text(text)
     print("Applied TB300FU QuickSettings.qml layout patch")
+
+# Ensure idle lock turns off display (DPMS + bl_power=4) even when omarchy.lock is disabled
+lock_bin = Path("/usr/share/omarchy/bin/omarchy-system-lock")
+if lock_bin.exists():
+    ltxt = lock_bin.read_text()
+    if "omarchy-brightness-display off" not in ltxt:
+        target = "  omarchy-shell lock lock >/dev/null\nfi"
+        repl = (
+            "  omarchy-shell lock lock >/dev/null\n"
+            '  if [[ $(omarchy-shell lock isLocked 2>/dev/null) != "true" ]]; then\n'
+            "    omarchy-brightness-display off >/dev/null 2>&1 || true\n"
+            "  fi\n"
+            "fi"
+        )
+        if target in ltxt:
+            lock_bin.write_text(ltxt.replace(target, repl, 1))
+            print("Applied TB300FU display-off fallback to omarchy-system-lock")
