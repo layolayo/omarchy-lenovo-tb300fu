@@ -51,6 +51,7 @@ install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-autorotate.service" /etc/sys
 install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-jackd.service" /etc/systemd/system/tb300fu-jackd.service
 install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-gps.service" /etc/systemd/system/tb300fu-gps.service
 install -Dm440 "$SRC_DIR/etc/sudoers.d/tb300fu-hardware" /etc/sudoers.d/tb300fu-hardware
+install -Dm644 "$SRC_DIR/etc/NetworkManager/conf.d/99-tb300fu-stable-mac.conf" /etc/NetworkManager/conf.d/99-tb300fu-stable-mac.conf
 install -Dm644 "$SRC_DIR/etc/systemd/system/mtk-bt.service" /etc/systemd/system/mtk-bt.service
 install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-sleep-mode.service" /etc/systemd/system/tb300fu-sleep-mode.service
 install -Dm644 "$SRC_DIR/etc/systemd/system/bluetooth.service.d/type.conf" /etc/systemd/system/bluetooth.service.d/type.conf

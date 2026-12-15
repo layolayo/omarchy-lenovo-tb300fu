@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -222,6 +223,9 @@ class CamarchyWindow(Adw.ApplicationWindow):
             border-radius: 10px;
             background-color: rgba(64, 192, 87, 0.12);
         }
+        .shutter-flash {
+            background-color: rgba(255, 255, 255, 0.78);
+        }
         """)
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
@@ -263,6 +267,15 @@ class CamarchyWindow(Adw.ApplicationWindow):
         tap = Gtk.GestureClick.new()
         tap.connect("released", self._on_viewfinder_tap)
         self.picture.add_controller(tap)
+
+        # Shutter flash overlay (140 ms white flash on photo capture)
+        self.shutter_flash = Gtk.Box()
+        self.shutter_flash.add_css_class("shutter-flash")
+        self.shutter_flash.set_hexpand(True)
+        self.shutter_flash.set_vexpand(True)
+        self.shutter_flash.set_visible(False)
+        self.shutter_flash.set_can_target(False)
+        self.overlay.add_overlay(self.shutter_flash)
 
         # Top-left status pill
         self.status_lbl = Gtk.Label(label="Starting camera...")
@@ -732,9 +745,6 @@ class CamarchyWindow(Adw.ApplicationWindow):
     def _on_take_photo(self, _btn):
         if not self.paintable_sink:
             return
-        PHOTO_DIR.mkdir(parents=True, exist_ok=True)
-        ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        out_path = PHOTO_DIR / f"Camarchy-{self.active_cam}-{ts}.png"
         paintable = self.picture.get_paintable()
         if not paintable:
             return
@@ -745,11 +755,49 @@ class CamarchyWindow(Adw.ApplicationWindow):
         node = snap.to_node()
         if not node:
             return
-        renderer = self.get_native().get_renderer()
+        native = self.get_native()
+        renderer = native.get_renderer() if native else None
+        if not renderer:
+            return
         tex = renderer.render_texture(node, None)
-        tex.save_to_png(str(out_path))
-        self.status_lbl.set_text(f"Saved: {out_path.name}")
-        GLib.timeout_add(2000, lambda: (self._apply_zoom(), False)[1])
+        dl = Gdk.TextureDownloader.new(tex)
+        dl.set_format(Gdk.MemoryFormat.R8G8B8A8)
+        gbytes, stride = dl.download_bytes()
+        tw, th = tex.get_width(), tex.get_height()
+
+        PHOTO_DIR.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        out_path = PHOTO_DIR / f"Camarchy-{self.active_cam}-{ts}.jpg"
+
+        self.shutter_flash.set_visible(True)
+        GLib.timeout_add(140, lambda: (self.shutter_flash.set_visible(False), False)[1])
+        self.shutter_btn.set_sensitive(False)
+        self.shutter_btn.set_label("Saving...")
+        self.status_lbl.set_text("Saving photo...")
+
+        def _save_worker():
+            err_msg = None
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_bytes(
+                    gbytes, GdkPixbuf.Colorspace.RGB, True, 8, tw, th, stride
+                )
+                pb.savev(str(out_path), "jpeg", ["quality"], ["92"])
+            except Exception as e:
+                err_msg = str(e)
+            def _done():
+                self.shutter_btn.set_sensitive(True)
+                if err_msg:
+                    self.shutter_btn.set_label("Take Photo")
+                    self.status_lbl.set_text(f"Save error: {err_msg}")
+                else:
+                    self.shutter_btn.set_label("Saved!")
+                    self.status_lbl.set_text(f"Saved: {out_path.name}")
+                    GLib.timeout_add(1200, lambda: (self.shutter_btn.set_label("Take Photo"), False)[1])
+                    GLib.timeout_add(2200, lambda: (self._apply_zoom(), False)[1])
+                return False
+            GLib.idle_add(_done)
+
+        threading.Thread(target=_save_worker, daemon=True).start()
 
     def _on_als_auto_clicked(self, _btn):
         lux = read_ambient_lux()
