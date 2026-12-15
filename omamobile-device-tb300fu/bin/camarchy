@@ -42,6 +42,21 @@ PHOTO_DIR = Path.home() / "Pictures" / "Camera"
 VIDEO_DIR = Path.home() / "Videos" / "Camera"
 
 
+def read_ambient_lux() -> int | None:
+    """Read live ambient illuminance from kernel IIO stk3310 sensor (if bound)."""
+    for dev in sorted(Path("/sys/bus/iio/devices").glob("iio:device*")):
+        name_p = dev / "name"
+        lux_p = dev / "in_illuminance_raw"
+        if not (name_p.exists() and lux_p.exists()):
+            continue
+        try:
+            if name_p.read_text().strip() in ("stk3310", "ltr308"):
+                return int(lux_p.read_text().strip())
+        except Exception:
+            continue
+    return None
+
+
 def discover_subdevs():
     """Map sensor/lens names (gc02m1, sc501cs, dw9714) -> /dev/v4l-subdevN."""
     found = {}
@@ -328,10 +343,15 @@ class CamarchyWindow(Adw.ApplicationWindow):
         spacer.set_vexpand(True)
         panel.append(spacer)
 
-        # Save / Reset defaults buttons
+        # Save / ALS Auto / Reset buttons
         save_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         save_row.set_homogeneous(True)
         panel.append(save_row)
+
+        als_btn = Gtk.Button(label="ALS Auto")
+        als_btn.set_size_request(-1, 46)
+        als_btn.connect("clicked", self._on_als_auto_clicked)
+        save_row.append(als_btn)
 
         save_btn = Gtk.Button(label="Save Default")
         save_btn.set_size_request(-1, 46)
@@ -415,7 +435,9 @@ class CamarchyWindow(Adw.ApplicationWindow):
         serial = self.pw_cams[which]
         subdev = self.subdevs.get(which)
         label = "Rear 5 MP (SC501CS)" if which == "rear" else "Front 2 MP (GC02M1)"
-        self.status_lbl.set_text(f"{label}  •  1.0x")
+        lux = read_ambient_lux()
+        lux_txt = f"  •  {lux} lx" if lux is not None else ""
+        self.status_lbl.set_text(f"{label}  •  1.0x{lux_txt}")
 
         # Configure slider ranges for this sensor
         self.updating_ui = True
@@ -678,6 +700,35 @@ class CamarchyWindow(Adw.ApplicationWindow):
         tex.save_to_png(str(out_path))
         self.status_lbl.set_text(f"Saved: {out_path.name}")
         GLib.timeout_add(2000, lambda: (self._apply_zoom(), False)[1])
+
+    def _on_als_auto_clicked(self, _btn):
+        lux = read_ambient_lux()
+        if lux is None:
+            self.status_lbl.set_text("Ambient light sensor unavailable")
+            return
+        # Map STK3311A ambient lux to smart exposure & gain presets per sensor
+        if self.active_cam == "rear":
+            if lux < 25:
+                exp, gain = 1990, 512
+            elif lux < 150:
+                exp, gain = 1500, 192
+            elif lux < 500:
+                exp, gain = 900, 96
+            else:
+                exp, gain = 350, 32
+        else:
+            if lux < 25:
+                exp, gain = 1260, 14
+            elif lux < 150:
+                exp, gain = 950, 8
+            elif lux < 500:
+                exp, gain = 600, 4
+            else:
+                exp, gain = 250, 1
+        self.exp_scale.set_value(exp)
+        self.gain_scale.set_value(gain)
+        label = "Rear 5 MP (SC501CS)" if self.active_cam == "rear" else "Front 2 MP (GC02M1)"
+        self.status_lbl.set_text(f"{label}  •  {self.zoom:.1f}x  •  {lux} lx (ALS)")
 
     def _on_save_clicked(self, _btn):
         entry = {

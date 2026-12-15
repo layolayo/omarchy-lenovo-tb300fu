@@ -205,6 +205,18 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         self.aud_route_row = aud_route_row
         aud_group.add(aud_route_row)
 
+        mic_route_row = Adw.ActionRow(title="Microphone Input Route", subtitle="Built-in internal microphone or 3.5 mm TRRS headset mic")
+        mic_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        int_mic_btn = Gtk.Button(label="Internal Mic")
+        int_mic_btn.connect("clicked", lambda _b: (run_priv(["/usr/local/bin/toggle-headphones", "mic-internal"]), GLib.timeout_add(300, self._refresh_once)))
+        ext_mic_btn = Gtk.Button(label="3.5 mm Headset Mic")
+        ext_mic_btn.connect("clicked", lambda _b: (run_priv(["/usr/local/bin/toggle-headphones", "mic-headset"]), GLib.timeout_add(300, self._refresh_once)))
+        mic_box.append(int_mic_btn)
+        mic_box.append(ext_mic_btn)
+        mic_route_row.add_suffix(mic_box)
+        self.mic_route_row = mic_route_row
+        aud_group.add(mic_route_row)
+
         # 6. GPS / GNSS
         gps_group = Adw.PreferencesGroup(title="GPS / GNSS Location", description="MediaTek MT6631 CONSYS Receiver (/dev/stpgps -> gpsd)")
         page.add(gps_group)
@@ -271,7 +283,10 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
             # Audio & Jack
             self.jack_auto_row.set_active(not JACK_MANUAL_FLAG.exists())
             hp_on = HEADPHONE_FLAG.exists() and HEADPHONE_FLAG.read_text().strip() == "1"
-            self.aud_route_row.set_subtitle(f"Active route: {'3.5 mm Headphones' if hp_on else 'Built-in Stereo Speakers'}")
+            self.aud_route_row.set_subtitle(f"Active output: {'3.5 mm Headphones' if hp_on else 'Built-in Stereo Speakers'}")
+            mic_flag = Path("/run/tb300fu-headset-mic")
+            ext_mic = mic_flag.exists() and mic_flag.read_text().strip() == "1"
+            self.mic_route_row.set_subtitle(f"Active input: {'3.5 mm Headset Mic (AIN1)' if ext_mic else 'Internal Microphone (AIN0)'}")
 
             # GPS / GNSS
             gnss = run_json(["/usr/local/bin/omamobile-gnss", "status"], {"available": False, "enabled": False})
