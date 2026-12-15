@@ -303,6 +303,38 @@ def poll_loop(proxy: SensorProxy, accel: AccelReader, alsps: AlsPsReader):
     except Exception:
         pass
     tick = 0
+    prox_near_streak = 0
+    cover_blanked = False
+
+    def is_cover_sleep_enabled() -> bool:
+        for p in (Path("/run/tb300fu-cover-sleep"), Path("/home/matthew/.local/state/omamobile/cover-sleep")):
+            try:
+                if p.exists():
+                    return p.read_text().strip() == "1"
+            except OSError:
+                pass
+        return False
+
+    def set_display_power(on: bool) -> None:
+        try:
+            sig = hypr_sig()
+            if not sig:
+                return
+            subprocess.run(
+                [
+                    "runuser", "-u", USER, "--", "env",
+                    "PATH=/usr/share/omarchy/bin:/usr/local/bin:/usr/bin:/bin",
+                    f"XDG_RUNTIME_DIR=/run/user/{UID}",
+                    f"HYPRLAND_INSTANCE_SIGNATURE={sig}",
+                    "/usr/share/omarchy/bin/omarchy-brightness-display",
+                    "on" if on else "off",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=4,
+            )
+        except Exception:
+            pass
 
     while True:
         time.sleep(0.35)
@@ -351,7 +383,7 @@ def poll_loop(proxy: SensorProxy, accel: AccelReader, alsps: AlsPsReader):
             if lux is not None:
                 smoothed_lux = lux if smoothed_lux is None else (0.35 * lux + 0.65 * smoothed_lux)
                 GLib.idle_add(proxy.set_als_ps, round(smoothed_lux, 1), prox_near)
-                if is_autobrightness_enabled() and (BACKLIGHT_DIR / "brightness").exists():
+                if is_autobrightness_enabled() and not cover_blanked and (BACKLIGHT_DIR / "brightness").exists():
                     target_b = lux_to_brightness(smoothed_lux, max_b)
                     try:
                         cur_b = int((BACKLIGHT_DIR / "brightness").read_text().strip())
@@ -361,6 +393,22 @@ def poll_loop(proxy: SensorProxy, accel: AccelReader, alsps: AlsPsReader):
                             last_set_b = target_b
                     except Exception:
                         pass
+
+                # 3. Cover / Pocket Proximity Screen-Off (2-tick ~2.1s debounce)
+                if is_cover_sleep_enabled():
+                    if prox_near:
+                        prox_near_streak += 1
+                        if prox_near_streak >= 2 and not cover_blanked:
+                            set_display_power(False)
+                            cover_blanked = True
+                    else:
+                        prox_near_streak = 0
+                        if cover_blanked:
+                            set_display_power(True)
+                            cover_blanked = False
+                else:
+                    prox_near_streak = 0
+                    cover_blanked = False
 
 
 def main():

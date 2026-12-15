@@ -31,6 +31,8 @@ from gi.repository import Adw, Gio, GLib, Gtk
 ROT_LOCK = Path.home() / ".local/state/omamobile/rotation-lock"
 AUTOBRIGHT_RUN = Path("/run/tb300fu-autobrightness")
 AUTOBRIGHT_STATE = Path.home() / ".local/state/omamobile/autobrightness"
+COVER_SLEEP_RUN = Path("/run/tb300fu-cover-sleep")
+COVER_SLEEP_STATE = Path.home() / ".local/state/omamobile/cover-sleep"
 HEADPHONE_FLAG = Path("/run/tb300fu-headphones")
 JACK_MANUAL_FLAG = Path("/run/tb300fu-jack-manual")
 BACKLIGHT_DIR = Path("/sys/class/backlight/sgm37604a")
@@ -157,6 +159,10 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         self.autobright_row.connect("notify::active", self._on_autobright_toggled)
         disp_group.add(self.autobright_row)
 
+        self.cover_sleep_row = Adw.SwitchRow(title="Cover / Pocket Screen-Off", subtitle="Turn display off when proximity sensor is covered and wake when uncovered")
+        self.cover_sleep_row.connect("notify::active", self._on_cover_sleep_toggled)
+        disp_group.add(self.cover_sleep_row)
+
         self.als_row = Adw.ActionRow(title="Ambient Light &amp; Proximity (Live Sensor Readout)", subtitle="Reading...")
         disp_group.add(self.als_row)
 
@@ -265,6 +271,13 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
             else:
                 ab_on = False
             self.autobright_row.set_active(ab_on)
+            if COVER_SLEEP_RUN.exists():
+                cs_on = COVER_SLEEP_RUN.read_text().strip() == "1"
+            elif COVER_SLEEP_STATE.exists():
+                cs_on = COVER_SLEEP_STATE.read_text().strip() == "1"
+            else:
+                cs_on = False
+            self.cover_sleep_row.set_active(cs_on)
             self.autorot_row.set_active(not ROT_LOCK.exists())
             lux_str, accel_str = read_iio_sensors()
             self.als_row.set_subtitle(lux_str)
@@ -326,6 +339,11 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         if self._updating:
             return
         run_priv(["/usr/local/bin/toggle-autobrightness", "on" if row.get_active() else "off"])
+
+    def _on_cover_sleep_toggled(self, row, _pspec):
+        if self._updating:
+            return
+        run_priv(["/usr/local/bin/toggle-cover-sleep", "on" if row.get_active() else "off"])
 
     def _on_autorot_toggled(self, row, _pspec):
         if self._updating:

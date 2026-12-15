@@ -5,6 +5,7 @@
   /usr/local/bin/tb300fu-usb-role, \
   /usr/local/bin/toggle-headphones, \
   /usr/local/bin/toggle-autobrightness, \
+  /usr/local/bin/toggle-cover-sleep, \
   /usr/local/bin/omamobile-gnss, \
   /usr/bin/systemctl start tb300fu-gps.service, \
   /usr/bin/systemctl stop tb300fu-gps.service

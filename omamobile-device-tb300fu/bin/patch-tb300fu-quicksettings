@@ -200,6 +200,7 @@ if "autoBrightness" not in text:
               primary: false
               foreground: root.foreground
               onTapped: {
+                root.dismiss()
                 Quickshell.execDetached(["/usr/local/bin/tb300fu-controls"])
               }
             }"""
@@ -226,8 +227,17 @@ new_clear = (
 )
 qtxt = p.read_text()
 if old_clear in qtxt:
-    p.write_text(qtxt.replace(old_clear, new_clear, 1))
+    qtxt = qtxt.replace(old_clear, new_clear, 1)
+    p.write_text(qtxt)
     print("Applied TB300FU Clear All notifications fix to QuickSettings.qml")
+
+# Close Quick Settings shade automatically when launching Hardware Controls
+old_hc = '              onTapped: {\n                Quickshell.execDetached(["/usr/local/bin/tb300fu-controls"])\n              }'
+new_hc = '              onTapped: {\n                root.dismiss()\n                Quickshell.execDetached(["/usr/local/bin/tb300fu-controls"])\n              }'
+if old_hc in qtxt:
+    qtxt = qtxt.replace(old_hc, new_hc, 1)
+    p.write_text(qtxt)
+    print("Applied TB300FU QuickSettings auto-dismiss for Hardware Controls")
 
 # Ensure idle lock turns off display (DPMS + bl_power=4) even when omarchy.lock is disabled
 lock_bin = Path("/usr/share/omarchy/bin/omarchy-system-lock")

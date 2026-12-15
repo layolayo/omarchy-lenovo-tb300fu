@@ -37,6 +37,7 @@ install -Dm755 "$SRC_DIR/bin/chromium" /usr/local/bin/chromium
 install -Dm755 "$SRC_DIR/bin/toggle-vnc" /usr/local/bin/toggle-vnc
 install -Dm755 "$SRC_DIR/bin/toggle-headphones" /usr/local/bin/toggle-headphones
 install -Dm755 "$SRC_DIR/bin/toggle-autobrightness" /usr/local/bin/toggle-autobrightness
+install -Dm755 "$SRC_DIR/bin/toggle-cover-sleep" /usr/local/bin/toggle-cover-sleep
 install -Dm755 "$SRC_DIR/bin/patch-tb300fu-quicksettings" /usr/local/bin/patch-tb300fu-quicksettings
 install -Dm755 "$SRC_DIR/bin/patch-tb300fu-bar" /usr/local/bin/patch-tb300fu-bar
 install -Dm755 "$SRC_DIR/bin/xdg-terminal-exec" /usr/local/bin/xdg-terminal-exec
