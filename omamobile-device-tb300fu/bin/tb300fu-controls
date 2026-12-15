@@ -18,6 +18,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 os.environ.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
@@ -59,9 +60,9 @@ def read_iio_sensors() -> tuple[str, str]:
         if (p / "in_illuminance_raw").exists():
             try:
                 raw = int((p / "in_illuminance_raw").read_text().strip())
-                scale = float((p / "in_illuminance_scale").read_text().strip()) if (p / "in_illuminance_scale").exists() else 1.0
                 prox = int((p / "in_proximity_raw").read_text().strip()) if (p / "in_proximity_raw").exists() else 0
-                lux_str = f"{raw * scale:.0f} lux  •  Proximity: {'Near' if prox > 500 else 'Far'}"
+                covered = (prox > 500) or (raw <= 2)
+                lux_str = f"{raw} lx  •  Cover: {'Covered' if covered else 'Uncovered'}"
             except Exception:
                 pass
         if (p / "in_accel_x_raw").exists():
@@ -80,6 +81,7 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         super().__init__(application=app, title="Hardware Controls")
         self.set_default_size(800, 1100)
         self._updating = False
+        self._refreshing = False
         self._build_ui()
         self._refresh()
         GLib.timeout_add(2000, self._refresh)
@@ -232,10 +234,27 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         gps_group.add(self.gps_row)
 
     def _refresh(self):
+        if self._refreshing:
+            return True
+        self._refreshing = True
+        def _worker():
+            snap = {
+                "chg": run_json(["/usr/local/bin/tb300fu-charger-ctl", "status"], {}),
+                "cpu": run_json(["/usr/local/bin/tb300fu-power-profile", "status"], {}),
+                "sensors": read_iio_sensors(),
+                "usb": run_json(["/usr/local/bin/tb300fu-usb-role", "status"], {}),
+                "gnss": run_json(["/usr/local/bin/omamobile-gnss", "status"], {"available": False, "enabled": False}),
+            }
+            GLib.idle_add(self._apply_snapshot, snap)
+        threading.Thread(target=_worker, daemon=True).start()
+        return True
+
+    def _apply_snapshot(self, snap: dict):
+        self._refreshing = False
         self._updating = True
         try:
             # Battery & Charger
-            chg = run_json(["/usr/local/bin/tb300fu-charger-ctl", "status"], {})
+            chg = snap["chg"]
             if chg:
                 self.bat_telemetry_row.set_subtitle(
                     f"{chg.get('capacity_pct', '?')}% ({chg.get('battery_status', '?')})  •  "
@@ -255,7 +274,7 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
                     btn.set_active(ma == nearest_ma)
 
             # CPU & Power Profile
-            cpu = run_json(["/usr/local/bin/tb300fu-power-profile", "status"], {})
+            cpu = snap["cpu"]
             if cpu:
                 freqs = ", ".join(f"{f} MHz" for f in cpu.get("freqs_mhz", []))
                 self.cpu_status_row.set_subtitle(f"Governor: {cpu.get('governor', '?')}  •  {freqs}")
@@ -279,12 +298,12 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
                 cs_on = False
             self.cover_sleep_row.set_active(cs_on)
             self.autorot_row.set_active(not ROT_LOCK.exists())
-            lux_str, accel_str = read_iio_sensors()
+            lux_str, accel_str = snap["sensors"]
             self.als_row.set_subtitle(lux_str)
             self.accel_row.set_subtitle(accel_str)
 
             # USB Type-C & OTG
-            usb = run_json(["/usr/local/bin/tb300fu-usb-role", "status"], {})
+            usb = snap["usb"]
             if usb:
                 self.usb_status_row.set_subtitle(
                     f"USB Role: {usb.get('usb_role', '?')}  •  "
@@ -302,7 +321,7 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
             self.mic_route_row.set_subtitle(f"Active input: {'3.5 mm Headset Mic (AIN1)' if ext_mic else 'Internal Microphone (AIN0)'}")
 
             # GPS / GNSS
-            gnss = run_json(["/usr/local/bin/omamobile-gnss", "status"], {"available": False, "enabled": False})
+            gnss = snap["gnss"]
             self.gps_row.set_sensitive(bool(gnss.get("available")))
             self.gps_row.set_active(bool(gnss.get("enabled")))
             self.gps_row.set_subtitle(
@@ -311,7 +330,7 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
             )
         finally:
             self._updating = False
-        return True
+        return False
 
     def _refresh_once(self):
         self._refresh()
