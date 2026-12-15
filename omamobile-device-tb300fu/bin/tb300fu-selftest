@@ -350,9 +350,8 @@ def test_jack_detect():
 
 def test_gnss():
     has_dev = Path("/dev/stpgps").exists()
-    has_pty = Path("/run/tb300fu-gps-nmea").exists()
-    _, gps_svc, _ = run_cmd(["systemctl", "is-active", "tb300fu-gps"])
-    _, gpsd_svc, _ = run_cmd(["systemctl", "is-active", "gpsd"])
+    has_gpsd = shutil.which("gpsd") is not None
+    has_unit = Path("/etc/systemd/system/tb300fu-gps.service").exists()
     rc, out, _ = run_cmd(["/usr/local/bin/omamobile-gnss", "status"])
     data = {}
     if rc == 0 and out:
@@ -360,8 +359,8 @@ def test_gnss():
             data = json.loads(out)
         except Exception:
             pass
-    ok = has_dev and has_pty and gps_svc == "active" and gpsd_svc == "active" and data.get("available") is True
-    return ok, f"/dev/stpgps={has_dev}, pty={has_pty}, bridge={gps_svc}, gpsd={gpsd_svc}"
+    ok = has_dev and has_gpsd and has_unit and data.get("available") is True
+    return ok, f"/dev/stpgps={has_dev}, gpsd={has_gpsd}, enabled={data.get('enabled', False)} (on-demand to save battery)"
 
 
 def test_charger_ctl():
