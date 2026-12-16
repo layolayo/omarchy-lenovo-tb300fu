@@ -1,6 +1,10 @@
 # Hide internal Android eMMC partitions from file managers and automount
 KERNEL=="mmcblk0*", ENV{UDISKS_IGNORE}="1"
 
+# Guard all internal eMMC partitions except userdata read-only under Linux
+# (protects MediaTek calibration/boot partitions until shared #1072 lands)
+ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="mmcblk0p*", ENV{ID_PART_ENTRY_NAME}!="userdata", RUN+="/usr/bin/blockdev --setro $devnode"
+
 # Allow i2c group (matthew) to toggle AW87390 speaker amplifiers on i2c-3
 SUBSYSTEM=="i2c-dev", KERNEL=="i2c-3", GROUP="i2c", MODE="0660"
 
