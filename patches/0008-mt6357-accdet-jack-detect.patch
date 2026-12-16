@@ -1,0 +1,338 @@
+COPYING
+CREDITS
+Documentation
+Kbuild
+Kconfig
+LICENSES
+MAINTAINERS
+Makefile
+README
+arch
+block
+certs
+crypto
+drivers
+firmware
+fs
+include
+init
+io_uring
+ipc
+kernel
+lib
+mm
+net
+rust
+samples
+scripts
+security
+sound
+tools
+usr
+virt
+diff --git a/drivers/mfd/mt6397-core.c b/drivers/mfd/mt6397-core.c
+index a1a320d0c..8e32795b1 100644
+--- a/drivers/mfd/mt6397-core.c
++++ b/drivers/mfd/mt6397-core.c
+@@ -85,6 +85,12 @@ static const struct resource mt6359_keys_resources[] = {
+ 	DEFINE_RES_IRQ_NAMED(MT6359_IRQ_HOMEKEY_R, "homekey_r"),
+ };
+ 
++static const struct resource mt6357_accdet_resources[] = {
++	DEFINE_RES_IRQ_NAMED(MT6357_IRQ_ACCDET, "accdet_irq"),
++	DEFINE_RES_IRQ_NAMED(MT6357_IRQ_ACCDET_EINT0, "accdet_eint0"),
++	DEFINE_RES_IRQ_NAMED(MT6357_IRQ_ACCDET_EINT1, "accdet_eint1"),
++};
++
+ static const struct resource mt6359_accdet_resources[] = {
+ 	DEFINE_RES_IRQ_NAMED(MT6359_IRQ_ACCDET, "accdet_irq"),
+ 	DEFINE_RES_IRQ_NAMED(MT6359_IRQ_ACCDET_EINT0, "accdet_eint0"),
+@@ -189,6 +195,11 @@ static const struct mfd_cell mt6357_devs[] = {
+ 		.num_resources = ARRAY_SIZE(mt6357_keys_resources),
+ 		.resources = mt6357_keys_resources,
+ 		.of_compatible = "mediatek,mt6357-keys"
++	}, {
++		.name = "mt6357-accdet",
++		.of_compatible = "mediatek,mt6357-accdet",
++		.num_resources = ARRAY_SIZE(mt6357_accdet_resources),
++		.resources = mt6357_accdet_resources,
+ 	},
+ };
+ 
+diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
+index 8e251e1d8..3457b6e21 100644
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -2853,6 +2853,12 @@ config SND_SOC_MT6359
+ 	  Enable support for the platform which uses MT6359 as
+ 	  external codec device.
+ 
++config SND_SOC_MT6357_ACCDET
++	tristate "MediaTek MT6357 ACCDET driver"
++	depends on MTK_PMIC_WRAP
++	help
++	  MediaTek MT6357 PMIC ACCDET 3.5 mm jack detection driver.
++
+ config SND_SOC_MT6359_ACCDET
+ 	tristate "MediaTek MT6359 ACCDET driver"
+ 	depends on MTK_PMIC_WRAP
+diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
+index 3d122ace7..e7c121629 100644
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -633,6 +633,7 @@ obj-$(CONFIG_SND_SOC_MT6351)	+= snd-soc-mt6351.o
+ obj-$(CONFIG_SND_SOC_MT6357)	+= snd-soc-mt6357.o
+ obj-$(CONFIG_SND_SOC_MT6358)	+= snd-soc-mt6358.o
+ obj-$(CONFIG_SND_SOC_MT6359)	+= snd-soc-mt6359.o
++obj-$(CONFIG_SND_SOC_MT6357_ACCDET) += mt6357-accdet.o
+ obj-$(CONFIG_SND_SOC_MT6359_ACCDET) += mt6359-accdet.o
+ obj-$(CONFIG_SND_SOC_MT6660)	+= snd-soc-mt6660.o
+ obj-$(CONFIG_SND_SOC_NAU8315)   += snd-soc-nau8315.o
+diff --git a/sound/soc/codecs/mt6357-accdet.c b/sound/soc/codecs/mt6357-accdet.c
+new file mode 100644
+index 000000000..005c51a70
+--- /dev/null
++++ b/sound/soc/codecs/mt6357-accdet.c
+@@ -0,0 +1,242 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * MediaTek MT6357 PMIC ACCDET 3.5 mm jack detection driver.
++ *
++ * Uses the MT6357 PMIC internal ACCDET EINT0 comparator and reports
++ * SW_HEADPHONE_INSERT events on a standard Linux input device so userspace
++ * (PipeWire / WirePlumber / tb300fu-jackd) can auto-switch speakers and
++ * wired headphones on plug/unplug.
++ */
++
++#include <linux/delay.h>
++#include <linux/input.h>
++#include <linux/interrupt.h>
++#include <linux/mfd/mt6357/core.h>
++#include <linux/mfd/mt6357/registers.h>
++#include <linux/mfd/mt6397/core.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++
++/* AUD_TOP_CKPDN_CON0 (0x208c): bit 0 = 0 enables ACCDET clock */
++#define RG_ACCDET_CK_PDN_BIT		BIT(0)
++
++/* AUD_TOP_RST_CON0 (0x209a): bit 1 = 1 resets ACCDET block */
++#define RG_ACCDET_RST_BIT		BIT(1)
++
++/* MT6357_ACCDET_CON1 (0x230a): ACCDET_CTRL */
++#define ACCDET_EINT0_EN_BIT		BIT(2)
++
++/* MT6357_ACCDET_CON2 (0x230c): ACCDET_STATE_SWCTRL */
++#define ACCDET_EINT0_PWM_EN_BIT		BIT(3)
++#define ACCDET_EINT0_PWM_IDLE_BIT	BIT(11)
++
++/* MT6357_ACCDET_CON12 (0x2320): ACCDET_IRQ_STS */
++#define ACCDET_EINT0_IRQ_BIT		BIT(2)
++#define ACCDET_EINT0_IRQ_CLR_BIT	BIT(10)
++#define ACCDET_EINT0_IRQ_POL_BIT	BIT(14)
++
++/* MT6357_ACCDET_CON15 (0x2326): ACCDET_EINT0_CTL */
++#define ACCDET_EINT0_DEB_MASK		GENMASK(6, 3)
++#define ACCDET_EINT0_DEB_OUT_012	(0x01 << 3)
++#define ACCDET_EINT0_DEB_IN_64		(0x0C << 3)
++#define ACCDET_EINT0_PWM_THRESH_MASK	GENMASK(10, 8)
++#define ACCDET_EINT0_PWM_THRESH_16MS	(0x06 << 8)
++#define ACCDET_EINT0_PWM_WIDTH_MASK	GENMASK(13, 12)
++#define ACCDET_EINT0_PWM_WIDTH_16MS	(0x02 << 12)
++
++/* MT6357_ACCDET_CON24 (0x2338): ACCDET_HW_MODE_DFF */
++#define ACCDET_HWMODE_SEL_BIT		BIT(2)
++#define ACCDET_FAST_DISCHARGE_BIT	BIT(4)
++
++struct mt6357_accdet {
++	struct device *dev;
++	struct regmap *regmap;
++	struct input_dev *input;
++	struct mutex lock;
++	int eint0_irq;
++	bool active_high;
++	bool plugged;
++};
++
++static void mt6357_accdet_clear_eint0_irq(struct mt6357_accdet *priv)
++{
++	unsigned int val = 0;
++	int tries = 20;
++
++	regmap_update_bits(priv->regmap, MT6357_ACCDET_CON12,
++			   ACCDET_EINT0_IRQ_CLR_BIT, ACCDET_EINT0_IRQ_CLR_BIT);
++	while (tries-- > 0) {
++		regmap_read(priv->regmap, MT6357_ACCDET_CON12, &val);
++		if (!(val & ACCDET_EINT0_IRQ_BIT))
++			break;
++		usleep_range(100, 200);
++	}
++	regmap_update_bits(priv->regmap, MT6357_ACCDET_CON12,
++			   ACCDET_EINT0_IRQ_CLR_BIT, 0);
++}
++
++static void mt6357_accdet_set_eint0_polarity(struct mt6357_accdet *priv,
++					     bool expect_plug_out)
++{
++	/*
++	 * ACCDET_EINT0_IRQ_POL_BIT (CON12 bit 14):
++	 *   0 = active-low / falling level trigger
++	 *   1 = active-high / rising level trigger
++	 */
++	bool trigger_high = expect_plug_out ? !priv->active_high : priv->active_high;
++
++	regmap_update_bits(priv->regmap, MT6357_ACCDET_CON12,
++			   ACCDET_EINT0_IRQ_POL_BIT,
++			   trigger_high ? ACCDET_EINT0_IRQ_POL_BIT : 0);
++}
++
++static irqreturn_t mt6357_accdet_eint0_irq(int irq, void *data)
++{
++	struct mt6357_accdet *priv = data;
++	unsigned int status = 0;
++
++	mutex_lock(&priv->lock);
++
++	regmap_read(priv->regmap, MT6357_ACCDET_CON12, &status);
++	if (!(status & ACCDET_EINT0_IRQ_BIT)) {
++		mutex_unlock(&priv->lock);
++		return IRQ_NONE;
++	}
++
++	priv->plugged = !priv->plugged;
++
++	/* Flip polarity so the next interrupt fires on the opposite transition */
++	mt6357_accdet_set_eint0_polarity(priv, priv->plugged);
++
++	/* Fast debounce on plug-out, 64 ms debounce on plug-in */
++	regmap_update_bits(priv->regmap, MT6357_ACCDET_CON15,
++			   ACCDET_EINT0_DEB_MASK,
++			   priv->plugged ? ACCDET_EINT0_DEB_OUT_012 : ACCDET_EINT0_DEB_IN_64);
++
++	mt6357_accdet_clear_eint0_irq(priv);
++
++	dev_info(priv->dev, "3.5 mm jack %s\n",
++		 priv->plugged ? "plugged in" : "unplugged");
++	input_report_switch(priv->input, SW_HEADPHONE_INSERT, priv->plugged);
++	input_sync(priv->input);
++
++	mutex_unlock(&priv->lock);
++	return IRQ_HANDLED;
++}
++
++static void mt6357_accdet_hw_init(struct mt6357_accdet *priv)
++{
++	/* Ungate ACCDET clock and pulse digital reset */
++	regmap_update_bits(priv->regmap, MT6357_AUD_TOP_CKPDN_CON0,
++			   RG_ACCDET_CK_PDN_BIT, 0);
++	regmap_update_bits(priv->regmap, MT6357_AUD_TOP_RST_CON0,
++			   RG_ACCDET_RST_BIT, RG_ACCDET_RST_BIT);
++	usleep_range(100, 200);
++	regmap_update_bits(priv->regmap, MT6357_AUD_TOP_RST_CON0,
++			   RG_ACCDET_RST_BIT, 0);
++
++	/* SW mode with fast discharge enabled */
++	regmap_update_bits(priv->regmap, MT6357_ACCDET_CON24,
++			   ACCDET_HWMODE_SEL_BIT | ACCDET_FAST_DISCHARGE_BIT,
++			   ACCDET_FAST_DISCHARGE_BIT);
++
++	/* Configure EINT0 PWM timing (16 ms) and 64 ms plug-in debounce */
++	regmap_update_bits(priv->regmap, MT6357_ACCDET_CON15,
++			   ACCDET_EINT0_PWM_WIDTH_MASK |
++			   ACCDET_EINT0_PWM_THRESH_MASK |
++			   ACCDET_EINT0_DEB_MASK,
++			   ACCDET_EINT0_PWM_WIDTH_16MS |
++			   ACCDET_EINT0_PWM_THRESH_16MS |
++			   ACCDET_EINT0_DEB_IN_64);
++
++	/* Enable EINT0 PWM + idle high */
++	regmap_update_bits(priv->regmap, MT6357_ACCDET_CON2,
++			   ACCDET_EINT0_PWM_EN_BIT | ACCDET_EINT0_PWM_IDLE_BIT,
++			   ACCDET_EINT0_PWM_EN_BIT | ACCDET_EINT0_PWM_IDLE_BIT);
++
++	/* Configure initial polarity to detect plug-in */
++	priv->plugged = false;
++	mt6357_accdet_set_eint0_polarity(priv, false);
++	mt6357_accdet_clear_eint0_irq(priv);
++
++	/* Enable EINT0 comparator */
++	regmap_update_bits(priv->regmap, MT6357_ACCDET_CON1,
++			   ACCDET_EINT0_EN_BIT, ACCDET_EINT0_EN_BIT);
++}
++
++static int mt6357_accdet_probe(struct platform_device *pdev)
++{
++	struct mt6397_chip *mt6397 = dev_get_drvdata(pdev->dev.parent);
++	struct mt6357_accdet *priv;
++	u32 eint_pol = 8; /* IRQ_TYPE_LEVEL_LOW default on TB300FU */
++	int ret;
++
++	if (!mt6397 || !mt6397->regmap)
++		return -ENODEV;
++
++	priv = devm_kzalloc(&pdev->dev, sizeof(*priv), GFP_KERNEL);
++	if (!priv)
++		return -ENOMEM;
++
++	priv->dev = &pdev->dev;
++	priv->regmap = mt6397->regmap;
++	mutex_init(&priv->lock);
++
++	of_property_read_u32(pdev->dev.of_node, "headset-eint-level-pol", &eint_pol);
++	priv->active_high = (eint_pol == 4); /* IRQ_TYPE_LEVEL_HIGH = 4, LOW = 8 */
++
++	priv->eint0_irq = platform_get_irq_byname(pdev, "accdet_eint0");
++	if (priv->eint0_irq < 0)
++		return priv->eint0_irq;
++
++	priv->input = devm_input_allocate_device(&pdev->dev);
++	if (!priv->input)
++		return -ENOMEM;
++
++	priv->input->name = "mt6357-accdet Headphone Jack";
++	priv->input->phys = "mt6357-accdet/input0";
++	priv->input->id.bustype = BUS_HOST;
++	input_set_capability(priv->input, EV_SW, SW_HEADPHONE_INSERT);
++
++	ret = input_register_device(priv->input);
++	if (ret)
++		return ret;
++
++	mt6357_accdet_hw_init(priv);
++
++	ret = devm_request_threaded_irq(&pdev->dev, priv->eint0_irq, NULL,
++					mt6357_accdet_eint0_irq,
++					IRQF_TRIGGER_HIGH | IRQF_ONESHOT,
++					"mt6357-accdet-eint0", priv);
++	if (ret) {
++		dev_err(&pdev->dev, "failed to request accdet_eint0 irq %d: %d\n",
++			priv->eint0_irq, ret);
++		return ret;
++	}
++
++	platform_set_drvdata(pdev, priv);
++	dev_info(&pdev->dev, "MT6357 PMIC ACCDET EINT0 jack detect ready (irq=%d, active_%s)\n",
++		 priv->eint0_irq, priv->active_high ? "high" : "low");
++	return 0;
++}
++
++static const struct of_device_id mt6357_accdet_of_match[] = {
++	{ .compatible = "mediatek,mt6357-accdet" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6357_accdet_of_match);
++
++static struct platform_driver mt6357_accdet_driver = {
++	.driver = {
++		.name = "mt6357-accdet",
++		.of_match_table = mt6357_accdet_of_match,
++	},
++	.probe = mt6357_accdet_probe,
++};
++module_platform_driver(mt6357_accdet_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6357 PMIC ACCDET 3.5 mm Jack Detection Driver");
++MODULE_LICENSE("GPL");

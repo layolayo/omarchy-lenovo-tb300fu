@@ -77,10 +77,9 @@
 		compatible = "mediatek,mt6765-mt6357-sound";
 		model = "lenovo-tb300fu";
 		mediatek,platform = <&afe>;
-		hp-det-gpios = <&pio 9 GPIO_ACTIVE_HIGH>;
 		pinctrl-names = "default", "aud_mosi_off", "aud_mosi_on",
 				"aud_miso_off", "aud_miso_on";
-		pinctrl-0 = <&x606f_spk_amp_pins &tb300fu_hp_det_pins>;
+		pinctrl-0 = <&x606f_spk_amp_pins>;
 		pinctrl-1 = <&x606f_aud_mosi_off_pins>;
 		pinctrl-2 = <&x606f_aud_mosi_on_pins>;
 		pinctrl-3 = <&x606f_aud_miso_off_pins>;
@@ -548,6 +547,11 @@
 			<20000 12081>, <25000 10000>, <30000 8315>,
 			<35000 6948>, <40000 5834>, <45000 4917>,
 			<50000 4161>, <55000 3535>, <60000 3014>;
+	};
+
+	mt6357_accdet: accdet {
+		compatible = "mediatek,mt6357-accdet";
+		headset-eint-level-pol = <8>;
 	};
 };
 

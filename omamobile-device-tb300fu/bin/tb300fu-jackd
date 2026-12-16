@@ -25,7 +25,7 @@ EVENT_STRUCT = struct.Struct("llHHI")
 AUTO_DISABLE_FLAG = Path("/run/tb300fu-jack-manual")
 
 
-def find_jack_event_device() -> str | None:
+def find_jack_event_device() -> tuple[str, str] | tuple[None, None]:
     for name_path in sorted(glob.glob("/sys/class/input/event*/device/name")):
         try:
             name = Path(name_path).read_text().strip()
@@ -35,21 +35,22 @@ def find_jack_event_device() -> str | None:
             ev = Path(name_path).parent.parent.name
             dev = f"/dev/input/{ev}"
             if os.path.exists(dev):
-                return dev
-    return None
+                return dev, name
+    return None, None
 
 
-# On TB300FU GPIO9 is LOW when unplugged; with GPIO_ACTIVE_LOW in DTS the
-# raw SW_HEADPHONE_INSERT bit is inverted (True = unplugged, False = plugged).
-INVERT_JACK_POLARITY = True
+def should_invert(dev_name: str) -> bool:
+    # MT6357 PMIC ACCDET reports true polarity directly (True = plugged).
+    # Legacy GPIO9 placeholder under GPIO_ACTIVE_LOW was inverted.
+    return "mt6357-accdet" not in dev_name
 
 
-def read_initial_state(fd: int) -> bool | None:
+def read_initial_state(fd: int, invert: bool) -> bool | None:
     buf = bytearray(8)
     try:
         fcntl.ioctl(fd, EVIOCGSW_8, buf, True)
         raw = bool(buf[0] & (1 << SW_HEADPHONE_INSERT))
-        return (not raw) if INVERT_JACK_POLARITY else raw
+        return (not raw) if invert else raw
     except OSError:
         return None
 
@@ -67,17 +68,18 @@ def apply_route(plugged: bool) -> None:
 
 def main() -> None:
     while True:
-        dev = find_jack_event_device()
-        if not dev:
+        dev, dev_name = find_jack_event_device()
+        if not dev or not dev_name:
             time.sleep(2.0)
             continue
+        invert = should_invert(dev_name)
         try:
             fd = os.open(dev, os.O_RDONLY)
         except OSError:
             time.sleep(2.0)
             continue
         try:
-            init_state = read_initial_state(fd)
+            init_state = read_initial_state(fd, invert)
             if init_state is not None:
                 apply_route(init_state)
             while True:
@@ -91,7 +93,7 @@ def main() -> None:
                     break
                 _sec, _usec, ev_type, code, value = EVENT_STRUCT.unpack(data)
                 if ev_type == EV_SW and code == SW_HEADPHONE_INSERT:
-                    plugged = (not bool(value)) if INVERT_JACK_POLARITY else bool(value)
+                    plugged = (not bool(value)) if invert else bool(value)
                     apply_route(plugged)
         except OSError:
             pass
