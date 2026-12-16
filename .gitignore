@@ -10,3 +10,4 @@ mtkclient/
 initramfs/bin/busybox
 initramfs-arm64/bin/busybox
 Image*.gz
+staging-r36/

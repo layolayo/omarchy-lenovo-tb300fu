@@ -77,7 +77,7 @@
 		compatible = "mediatek,mt6765-mt6357-sound";
 		model = "lenovo-tb300fu";
 		mediatek,platform = <&afe>;
-		hp-det-gpios = <&pio 9 GPIO_ACTIVE_LOW>;
+		hp-det-gpios = <&pio 9 GPIO_ACTIVE_HIGH>;
 		pinctrl-names = "default", "aud_mosi_off", "aud_mosi_on",
 				"aud_miso_off", "aud_miso_on";
 		pinctrl-0 = <&x606f_spk_amp_pins &tb300fu_hp_det_pins>;
