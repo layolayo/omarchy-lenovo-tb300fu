@@ -1,0 +1,12 @@
+[Unit]
+Description=TB300FU Hardware-Input Idle Screen-Off & s2idle Auto-Sleep Daemon
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/tb300fu-idled
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

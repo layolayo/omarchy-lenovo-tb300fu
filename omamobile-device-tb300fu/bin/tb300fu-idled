@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""
+TB300FU Hardware-Input Idle Screen-Off & s2idle Auto-Sleep Daemon.
+
+Watches the physical touchscreen and buttons (touch, power, volume) directly
+via evdev so screen-off and s2idle sleep always fire reliably — even when
+omarchy.lock is disabled or the screen was woken without a touch event.
+
+Behaviour:
+  - After IDLE_SCREEN_OFF_S (default 300 s, or ~/.local/state/omamobile/idle-timeout)
+    with no touch/key activity, turns off the display (omarchy-brightness-display off).
+  - After SLEEP_AFTER_OFF_S (30 s) with the display off, enters s2idle sleep
+    (systemctl suspend) unless stay-awake is set, audio is playing, or an
+    interactive SSH session is open.
+"""
+
+import glob
+import os
+import select
+import subprocess
+import time
+from pathlib import Path
+
+BACKLIGHT_POWER = Path("/sys/class/backlight/6-0036/bl_power")
+STAY_AWAKE = Path("/home/matthew/.local/state/omarchy/indicators/stay-awake")
+TIMEOUT_FILE = Path("/home/matthew/.local/state/omamobile/idle-timeout")
+SLEEP_AFTER_OFF_S = 30
+SUSPEND_COOLDOWN_S = 30
+
+INPUT_NAMES = ("ft5x06", "mtk-pmic-keys", "mt6779-keypad")
+
+
+def get_idle_timeout() -> int:
+    try:
+        if TIMEOUT_FILE.exists():
+            v = int(TIMEOUT_FILE.read_text().strip())
+            if v >= 15:
+                return v
+    except Exception:
+        pass
+    return 300
+
+
+def is_display_on() -> bool:
+    try:
+        return int(BACKLIGHT_POWER.read_text().strip()) == 0
+    except Exception:
+        return True
+
+
+def is_audio_playing() -> bool:
+    for st in glob.glob("/proc/asound/card*/pcm*/sub*/status"):
+        try:
+            if "RUNNING" in Path(st).read_text(errors="ignore"):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def has_active_ssh() -> bool:
+    try:
+        out = subprocess.check_output(["pgrep", "-f", "be-child ssh|sshd:"], text=True, stderr=subprocess.DEVNULL)
+        return bool(out.strip())
+    except Exception:
+        return False
+
+
+def hypr_sig() -> str | None:
+    hypr_dir = "/run/user/1001/hypr"
+    if not os.path.isdir(hypr_dir):
+        return None
+    sigs = sorted(
+        os.listdir(hypr_dir),
+        key=lambda d: os.path.getmtime(os.path.join(hypr_dir, d)),
+        reverse=True,
+    )
+    return sigs[0] if sigs else None
+
+
+def turn_display_off() -> None:
+    sig = hypr_sig()
+    if not sig:
+        return
+    subprocess.run(
+        [
+            "runuser", "-u", "matthew", "--", "env",
+            "PATH=/usr/share/omarchy/bin:/usr/local/bin:/usr/bin:/bin",
+            "XDG_RUNTIME_DIR=/run/user/1001",
+            f"HYPRLAND_INSTANCE_SIGNATURE={sig}",
+            "/usr/share/omarchy/bin/omarchy-brightness-display",
+            "off",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=5,
+    )
+
+
+def open_input_fds() -> list[int]:
+    fds = []
+    for name_p in sorted(glob.glob("/sys/class/input/event*/device/name")):
+        try:
+            name = Path(name_p).read_text(errors="ignore").strip().lower()
+        except OSError:
+            continue
+        if any(k in name for k in INPUT_NAMES):
+            ev = Path(name_p).parent.parent.name
+            dev = f"/dev/input/{ev}"
+            try:
+                fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+                fds.append(fd)
+            except OSError:
+                pass
+    return fds
+
+
+def main() -> None:
+    fds = open_input_fds()
+    last_activity = time.monotonic()
+    screen_off_since = None
+    last_suspend_attempt = 0.0
+
+    while True:
+        if not fds:
+            fds = open_input_fds()
+        rlist, _, _ = select.select(fds, [], [], 2.0) if fds else ([], [], [])
+        now = time.monotonic()
+
+        if rlist:
+            for fd in rlist:
+                try:
+                    while os.read(fd, 512):
+                        pass
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    pass
+            last_activity = now
+            screen_off_since = None
+
+        if STAY_AWAKE.exists():
+            screen_off_since = None
+            continue
+
+        disp_on = is_display_on()
+        if disp_on:
+            screen_off_since = None
+            idle_s = now - last_activity
+            if idle_s >= get_idle_timeout() and not is_audio_playing():
+                turn_display_off()
+                screen_off_since = time.monotonic()
+        else:
+            if screen_off_since is None:
+                screen_off_since = now
+            off_s = now - screen_off_since
+            if (
+                off_s >= SLEEP_AFTER_OFF_S
+                and (now - last_suspend_attempt) >= SUSPEND_COOLDOWN_S
+                and not is_audio_playing()
+                and not has_active_ssh()
+            ):
+                last_suspend_attempt = now
+                subprocess.run(
+                    ["systemctl", "suspend"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                # After resume, reset timers so user has a full grace period
+                resumed = time.monotonic()
+                last_activity = resumed
+                screen_off_since = None if is_display_on() else resumed
+
+
+if __name__ == "__main__":
+    main()

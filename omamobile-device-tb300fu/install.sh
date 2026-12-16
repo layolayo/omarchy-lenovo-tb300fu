@@ -22,6 +22,7 @@ echo "==> Installing TB300FU helper binaries..."
 install -Dm755 "$SRC_DIR/bin/enable-tb300fu-audio" /usr/local/bin/enable-tb300fu-audio
 install -Dm755 "$SRC_DIR/bin/tb300fu-autorotate" /usr/local/bin/tb300fu-autorotate
 install -Dm755 "$SRC_DIR/bin/tb300fu-jackd" /usr/local/bin/tb300fu-jackd
+install -Dm755 "$SRC_DIR/bin/tb300fu-idled" /usr/local/bin/tb300fu-idled
 install -Dm755 "$SRC_DIR/bin/tb300fu-gpsd-bridge" /usr/local/bin/tb300fu-gpsd-bridge
 install -Dm755 "$SRC_DIR/bin/tb300fu-power-profile" /usr/local/bin/tb300fu-power-profile
 install -Dm755 "$SRC_DIR/bin/tb300fu-charger-ctl" /usr/local/bin/tb300fu-charger-ctl
@@ -49,6 +50,7 @@ echo "==> Installing systemd units, drop-ins, D-Bus policy, sudoers, and WirePlu
 install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-audio.service" /etc/systemd/system/tb300fu-audio.service
 install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-autorotate.service" /etc/systemd/system/tb300fu-autorotate.service
 install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-jackd.service" /etc/systemd/system/tb300fu-jackd.service
+install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-idled.service" /etc/systemd/system/tb300fu-idled.service
 install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-gps.service" /etc/systemd/system/tb300fu-gps.service
 install -Dm440 "$SRC_DIR/etc/sudoers.d/tb300fu-hardware" /etc/sudoers.d/tb300fu-hardware
 install -Dm644 "$SRC_DIR/etc/NetworkManager/conf.d/99-tb300fu-stable-mac.conf" /etc/NetworkManager/conf.d/99-tb300fu-stable-mac.conf
