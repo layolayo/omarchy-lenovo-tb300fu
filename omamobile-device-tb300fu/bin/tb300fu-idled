@@ -60,8 +60,12 @@ def is_audio_playing() -> bool:
 
 def has_active_ssh() -> bool:
     try:
-        out = subprocess.check_output(["pgrep", "-f", "be-child ssh|sshd:"], text=True, stderr=subprocess.DEVNULL)
-        return bool(out.strip())
+        out = subprocess.check_output(
+            ["pgrep", "-af", "sshd-session:|sshd:.*@pts"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        return any("[listener]" not in line for line in out.splitlines() if line.strip())
     except Exception:
         return False
 

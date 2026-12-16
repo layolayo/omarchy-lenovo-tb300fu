@@ -34,7 +34,7 @@ STK3311_ADDR = 0x48
 LOCK_FILE = Path("/home/matthew/.local/state/omamobile/rotation-lock")
 AUTOBRIGHT_STATE = Path("/home/matthew/.local/state/omamobile/autobrightness")
 AUTOBRIGHT_RUN = Path("/run/tb300fu-autobrightness")
-BACKLIGHT_DIR = Path("/sys/class/backlight/sgm37604a")
+BACKLIGHT_DIR = Path("/sys/class/backlight/6-0036")
 
 IFACE = "net.hadess.SensorProxy"
 TRANSFORM_TO_ORIENT = {0: "normal", 3: "right-up", 2: "bottom-up", 1: "left-up"}
@@ -342,11 +342,23 @@ def poll_loop(proxy: SensorProxy, accel: AccelReader, alsps: AlsPsReader):
             pass
 
     while True:
+        try:
+            disp_is_on = int((BACKLIGHT_DIR / "bl_power").read_text().strip()) == 0
+        except Exception:
+            disp_is_on = True
+
+        # Save CPU & I2C wakeups when screen is off (unless cover-sleep needs to detect uncover)
+        if not disp_is_on and not cover_blanked:
+            time.sleep(2.0)
+            cand = None
+            streak = 0
+            continue
+
         time.sleep(0.35)
         tick += 1
 
-        # 1. Accelerometer -> auto-rotation
-        if accel.available() and not LOCK_FILE.exists():
+        # 1. Accelerometer -> auto-rotation (only while display is on)
+        if disp_is_on and accel.available() and not LOCK_FILE.exists():
             xyz = accel.read_xyz()
             if xyz is not None:
                 x, y, z = xyz
