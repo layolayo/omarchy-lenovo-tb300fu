@@ -1,6 +1,9 @@
 # Hide internal Android eMMC partitions from file managers and automount
 KERNEL=="mmcblk0*", ENV{UDISKS_IGNORE}="1"
 
+# Avoid CMD6 FLUSH_CACHE timeout (-110) on FORESEE/Longsys A3A551 eMMC under mtk-msdc
+ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="mmcblk0", ATTR{queue/write_cache}="write through"
+
 # Guard all internal eMMC partitions except userdata read-only under Linux
 # (protects MediaTek calibration/boot partitions until shared #1072 lands)
 ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="mmcblk0p*", ENV{ID_PART_ENTRY_NAME}!="userdata", RUN+="/usr/bin/blockdev --setro $devnode"

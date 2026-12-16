@@ -148,7 +148,8 @@ ln -sf /dev/null /etc/systemd/zram-generator.conf.d/90-omarchy.conf
 ln -sf /dev/null /etc/systemd/zram-generator.conf.d/91-omamobile.conf
 
 systemctl daemon-reload
-systemctl enable dbus-broker.service tb300fu-wifi.service tb300fu-audio.service tb300fu-autorotate.service tb300fu-jackd.service tb300fu-idled.service tb300fu-sleep-mode.service mtk-bt.service bluetooth.service power-profiles-daemon.service iio-sensor-proxy.service upower.service seatd.service systemd-timesyncd.service
+systemctl mask iio-sensor-proxy.service 2>/dev/null || true
+systemctl enable dbus-broker.service tb300fu-wifi.service tb300fu-audio.service tb300fu-autorotate.service tb300fu-jackd.service tb300fu-idled.service tb300fu-sleep-mode.service mtk-bt.service bluetooth.service power-profiles-daemon.service upower.service seatd.service systemd-timesyncd.service
 update-desktop-database /usr/share/applications /root/.local/share/applications 2>/dev/null || true
 
 echo "==> TB300FU Omarchy setup complete! Reboot to apply all services."
