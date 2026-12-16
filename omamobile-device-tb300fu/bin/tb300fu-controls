@@ -27,7 +27,7 @@ os.environ.setdefault("GALLIUM_DRIVER", "llvmpipe")
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, GLib, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 ROT_LOCK = Path.home() / ".local/state/omamobile/rotation-lock"
 AUTOBRIGHT_RUN = Path("/run/tb300fu-autobrightness")
@@ -82,9 +82,32 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         self.set_default_size(800, 1100)
         self._updating = False
         self._refreshing = False
+        self._install_css()
         self._build_ui()
         self._refresh()
         GLib.timeout_add(2000, self._refresh)
+
+    def _install_css(self):
+        css = Gtk.CssProvider()
+        css.load_from_data(b"""
+            button.pill-opt {
+                padding: 6px 12px;
+                border-radius: 999px;
+                border: 1px solid alpha(currentColor, 0.22);
+                font-weight: 500;
+            }
+            button.pill-opt:checked {
+                background-color: #7aa2f7;
+                background-image: none;
+                color: #16161e;
+                border-color: #7aa2f7;
+                font-weight: 700;
+                box-shadow: 0 0 0 2px alpha(#7aa2f7, 0.35);
+            }
+        """)
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
 
     def _build_ui(self):
         toolbar_view = Adw.ToolbarView()
@@ -118,6 +141,7 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         self.limit_btns = {}
         for pct in (80, 90, 100):
             b = Gtk.ToggleButton(label=f"{pct}%")
+            b.add_css_class("pill-opt")
             b.connect("toggled", self._on_limit_toggled, pct)
             limit_box.append(b)
             self.limit_btns[pct] = b
@@ -129,6 +153,7 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         self.curr_btns = {}
         for ma in (500, 1000, 1500, 2000):
             b = Gtk.ToggleButton(label=f"{ma} mA")
+            b.add_css_class("pill-opt")
             b.connect("toggled", self._on_curr_toggled, ma)
             curr_box.append(b)
             self.curr_btns[ma] = b
@@ -147,6 +172,7 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         self.prof_btns = {}
         for key, label in (("power-saver", "Power Saver"), ("balanced", "Balanced"), ("performance", "Performance")):
             b = Gtk.ToggleButton(label=label)
+            b.add_css_class("pill-opt")
             b.connect("toggled", self._on_profile_toggled, key)
             prof_box.append(b)
             self.prof_btns[key] = b
@@ -186,8 +212,9 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         usb_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
         self.usb_btns = {}
         for key, label in (("device", "Device"), ("host", "OTG Host"), ("none", "Auto")):
-            b = Gtk.Button(label=label)
-            b.connect("clicked", lambda _b, r=key: (run_priv(["/usr/local/bin/tb300fu-usb-role", "set", r]), GLib.timeout_add(400, self._refresh_once)))
+            b = Gtk.ToggleButton(label=label)
+            b.add_css_class("pill-opt")
+            b.connect("toggled", self._on_usb_role_toggled, key)
             usb_box.append(b)
             self.usb_btns[key] = b
         usb_role_row.add_suffix(usb_box)
@@ -203,24 +230,26 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
 
         aud_route_row = Adw.ActionRow(title="Audio Output Route", subtitle="Manual speaker / wired headphone override")
         aud_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
-        spk_btn = Gtk.Button(label="Speakers")
-        spk_btn.connect("clicked", lambda _b: (run_priv(["/usr/local/bin/toggle-headphones", "speakers"]), GLib.timeout_add(300, self._refresh_once)))
-        hp_btn = Gtk.Button(label="3.5 mm Headphones")
-        hp_btn.connect("clicked", lambda _b: (run_priv(["/usr/local/bin/toggle-headphones", "headphones"]), GLib.timeout_add(300, self._refresh_once)))
-        aud_box.append(spk_btn)
-        aud_box.append(hp_btn)
+        self.aud_btns = {}
+        for key, label in (("speakers", "Speakers"), ("headphones", "3.5 mm Headphones")):
+            b = Gtk.ToggleButton(label=label)
+            b.add_css_class("pill-opt")
+            b.connect("toggled", self._on_aud_route_toggled, key)
+            aud_box.append(b)
+            self.aud_btns[key] = b
         aud_route_row.add_suffix(aud_box)
         self.aud_route_row = aud_route_row
         aud_group.add(aud_route_row)
 
         mic_route_row = Adw.ActionRow(title="Microphone Input Route", subtitle="Built-in internal microphone or 3.5 mm TRRS headset mic")
         mic_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
-        int_mic_btn = Gtk.Button(label="Internal Mic")
-        int_mic_btn.connect("clicked", lambda _b: (run_priv(["/usr/local/bin/toggle-headphones", "mic-internal"]), GLib.timeout_add(300, self._refresh_once)))
-        ext_mic_btn = Gtk.Button(label="3.5 mm Headset Mic")
-        ext_mic_btn.connect("clicked", lambda _b: (run_priv(["/usr/local/bin/toggle-headphones", "mic-headset"]), GLib.timeout_add(300, self._refresh_once)))
-        mic_box.append(int_mic_btn)
-        mic_box.append(ext_mic_btn)
+        self.mic_btns = {}
+        for key, label in (("mic-internal", "Internal Mic"), ("mic-headset", "3.5 mm Headset Mic")):
+            b = Gtk.ToggleButton(label=label)
+            b.add_css_class("pill-opt")
+            b.connect("toggled", self._on_mic_route_toggled, key)
+            mic_box.append(b)
+            self.mic_btns[key] = b
         mic_route_row.add_suffix(mic_box)
         self.mic_route_row = mic_route_row
         aud_group.add(mic_route_row)
@@ -305,20 +334,27 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
             # USB Type-C & OTG
             usb = snap["usb"]
             if usb:
+                cur_usb = usb.get("usb_role", "none")
                 self.usb_status_row.set_subtitle(
-                    f"USB Role: {usb.get('usb_role', '?')}  •  "
+                    f"USB Role: {cur_usb}  •  "
                     f"Data: {usb.get('data_role', '?')}  •  "
                     f"Power: {usb.get('power_role', '?')}  •  "
                     f"Orientation: {usb.get('orientation', '?')}"
                 )
+                for key, btn in self.usb_btns.items():
+                    btn.set_active(key == cur_usb)
 
             # Audio & Jack
             self.jack_auto_row.set_active(not JACK_MANUAL_FLAG.exists())
             hp_on = HEADPHONE_FLAG.exists() and HEADPHONE_FLAG.read_text().strip() == "1"
             self.aud_route_row.set_subtitle(f"Active output: {'3.5 mm Headphones' if hp_on else 'Built-in Stereo Speakers'}")
+            for key, btn in self.aud_btns.items():
+                btn.set_active(key == ("headphones" if hp_on else "speakers"))
             mic_flag = Path("/run/tb300fu-headset-mic")
             ext_mic = mic_flag.exists() and mic_flag.read_text().strip() == "1"
             self.mic_route_row.set_subtitle(f"Active input: {'3.5 mm Headset Mic (AIN1)' if ext_mic else 'Internal Microphone (AIN0)'}")
+            for key, btn in self.mic_btns.items():
+                btn.set_active(key == ("mic-headset" if ext_mic else "mic-internal"))
 
             # GPS / GNSS
             gnss = snap["gnss"]
@@ -352,6 +388,24 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         if self._updating or not btn.get_active():
             return
         run_priv(["/usr/local/bin/tb300fu-power-profile", "set", profile])
+        GLib.timeout_add(300, self._refresh_once)
+
+    def _on_usb_role_toggled(self, btn, role):
+        if self._updating or not btn.get_active():
+            return
+        run_priv(["/usr/local/bin/tb300fu-usb-role", "set", role])
+        GLib.timeout_add(400, self._refresh_once)
+
+    def _on_aud_route_toggled(self, btn, route):
+        if self._updating or not btn.get_active():
+            return
+        run_priv(["/usr/local/bin/toggle-headphones", route])
+        GLib.timeout_add(300, self._refresh_once)
+
+    def _on_mic_route_toggled(self, btn, route):
+        if self._updating or not btn.get_active():
+            return
+        run_priv(["/usr/local/bin/toggle-headphones", route])
         GLib.timeout_add(300, self._refresh_once)
 
     def _on_autobright_toggled(self, row, _pspec):

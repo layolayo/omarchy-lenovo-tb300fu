@@ -90,8 +90,17 @@ id "$TARGET_USER" >/dev/null 2>&1 && usermod -aG wheel,audio,input,video,seat,re
 
 echo "==> Installing Hyprland, Omarchy, GTK, Chromium, mpv, and desktop entries for $TARGET_USER..."
 mkdir -p "$TARGET_HOME/.config/hypr" "$TARGET_HOME/.config/gtk-3.0" "$TARGET_HOME/.config/omarchy/extensions" "$TARGET_HOME/.config/omamobile" "$TARGET_HOME/.config/mpv" "$TARGET_HOME/.local/share/applications"
+if [ -x /usr/bin/omamobile-setup-user ] && id "$TARGET_USER" >/dev/null 2>&1; then
+  su - "$TARGET_USER" -c "/usr/bin/omamobile-setup-user" 2>/dev/null || true
+fi
 if [ -d /usr/share/omarchy/config ]; then
   cp -rn /usr/share/omarchy/config/. "$TARGET_HOME/.config/" 2>/dev/null || true
+fi
+if [ -d /usr/share/omarchy/migrations ]; then
+  mkdir -p "$TARGET_HOME/.local/state/omarchy/migrations"
+  for mf in /usr/share/omarchy/migrations/*.sh; do
+    [ -e "$mf" ] && touch "$TARGET_HOME/.local/state/omarchy/migrations/$(basename "$mf")"
+  done
 fi
 install -Dm644 "$SRC_DIR/omamobile/quicksettings.json" "$TARGET_HOME/.config/omamobile/quicksettings.json"
 /usr/local/bin/patch-tb300fu-quicksettings || true
