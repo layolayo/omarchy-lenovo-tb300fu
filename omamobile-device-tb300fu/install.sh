@@ -47,6 +47,7 @@ install -Dm755 "$SRC_DIR/bin/tb300fu-hwprobe" /usr/local/bin/tb300fu-hwprobe
 install -Dm755 "$SRC_DIR/bin/omamobile-bt-addr" /usr/bin/omamobile-bt-addr
 
 echo "==> Installing systemd units, drop-ins, D-Bus policy, sudoers, and WirePlumber soft-volume..."
+install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-wifi.service" /etc/systemd/system/tb300fu-wifi.service
 install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-audio.service" /etc/systemd/system/tb300fu-audio.service
 install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-autorotate.service" /etc/systemd/system/tb300fu-autorotate.service
 install -Dm644 "$SRC_DIR/etc/systemd/system/tb300fu-jackd.service" /etc/systemd/system/tb300fu-jackd.service
@@ -89,6 +90,9 @@ id "$TARGET_USER" >/dev/null 2>&1 && usermod -aG wheel,audio,input,video,seat,re
 
 echo "==> Installing Hyprland, Omarchy, GTK, Chromium, mpv, and desktop entries for $TARGET_USER..."
 mkdir -p "$TARGET_HOME/.config/hypr" "$TARGET_HOME/.config/gtk-3.0" "$TARGET_HOME/.config/omarchy/extensions" "$TARGET_HOME/.config/omamobile" "$TARGET_HOME/.config/mpv" "$TARGET_HOME/.local/share/applications"
+if [ -d /usr/share/omarchy/config ]; then
+  cp -rn /usr/share/omarchy/config/. "$TARGET_HOME/.config/" 2>/dev/null || true
+fi
 install -Dm644 "$SRC_DIR/omamobile/quicksettings.json" "$TARGET_HOME/.config/omamobile/quicksettings.json"
 /usr/local/bin/patch-tb300fu-quicksettings || true
 /usr/local/bin/patch-tb300fu-bar || true
@@ -130,8 +134,12 @@ fi
 swapon /swapfile 2>/dev/null || true
 grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap defaults 0 0' >> /etc/fstab
 
+mkdir -p /etc/systemd/zram-generator.conf.d
+ln -sf /dev/null /etc/systemd/zram-generator.conf.d/90-omarchy.conf
+ln -sf /dev/null /etc/systemd/zram-generator.conf.d/91-omamobile.conf
+
 systemctl daemon-reload
-systemctl enable tb300fu-audio.service tb300fu-autorotate.service tb300fu-jackd.service tb300fu-sleep-mode.service mtk-bt.service bluetooth.service power-profiles-daemon.service systemd-timesyncd.service
+systemctl enable dbus-broker.service tb300fu-wifi.service tb300fu-audio.service tb300fu-autorotate.service tb300fu-jackd.service tb300fu-idled.service tb300fu-sleep-mode.service mtk-bt.service bluetooth.service power-profiles-daemon.service iio-sensor-proxy.service upower.service seatd.service systemd-timesyncd.service
 update-desktop-database /usr/share/applications /root/.local/share/applications 2>/dev/null || true
 
 echo "==> TB300FU Omarchy setup complete! Reboot to apply all services."

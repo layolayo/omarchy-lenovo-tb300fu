@@ -1,0 +1,12 @@
+[Unit]
+Description=Bring up MediaTek CONSYS WMT Wi-Fi (wlan0) on Lenovo Tab M8 TB300FU
+Before=NetworkManager.service mtk-bt.service
+After=local-fs.target systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/start-wifi
+
+[Install]
+WantedBy=multi-user.target
