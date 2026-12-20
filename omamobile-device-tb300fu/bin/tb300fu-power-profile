@@ -21,6 +21,7 @@ PROFILE_TO_GOV = {
     "performance": "performance",
 }
 GOV_TO_PROFILE = {v: k for k, v in PROFILE_TO_GOV.items()}
+STATE_FILE = Path("/var/lib/tb300fu/power-profile")
 
 
 def get_governor() -> str:
@@ -52,6 +53,11 @@ def set_profile(profile: str) -> int:
         except OSError as e:
             print(f"Failed to write {path}: {e}", file=sys.stderr)
             return 1
+    try:
+        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        STATE_FILE.write_text(f"{profile}\n")
+    except OSError:
+        pass
     ppd_profile = "balanced" if profile == "performance" else profile
     subprocess.run(
         ["powerprofilesctl", "set", ppd_profile],
@@ -59,6 +65,15 @@ def set_profile(profile: str) -> int:
         stderr=subprocess.DEVNULL,
     )
     return 0
+
+
+def restore_profile() -> int:
+    profile = "balanced"
+    if STATE_FILE.exists():
+        saved = STATE_FILE.read_text().strip()
+        if saved in PROFILE_TO_GOV:
+            profile = saved
+    return set_profile(profile)
 
 
 def main() -> int:
@@ -76,7 +91,9 @@ def main() -> int:
         return 0
     if cmd == "set" and len(sys.argv) > 2:
         return set_profile(sys.argv[2])
-    print("Usage: tb300fu-power-profile <get|status|set <power-saver|balanced|performance>>", file=sys.stderr)
+    if cmd == "restore":
+        return restore_profile()
+    print("Usage: tb300fu-power-profile <get|status|restore|set <power-saver|balanced|performance>>", file=sys.stderr)
     return 1
 
 

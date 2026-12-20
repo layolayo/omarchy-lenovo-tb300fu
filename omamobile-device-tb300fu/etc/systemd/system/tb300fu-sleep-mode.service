@@ -1,10 +1,11 @@
 [Unit]
-Description=Set default suspend mode to s2idle on TB300FU
-After=local-fs.target
+Description=Set default suspend mode to s2idle and restore CPU power profile on TB300FU
+After=local-fs.target power-profiles-daemon.service
 
 [Service]
 Type=oneshot
 ExecStart=/bin/sh -c "echo s2idle > /sys/power/mem_sleep"
+ExecStartPost=-/usr/local/bin/tb300fu-power-profile restore
 RemainAfterExit=yes
 
 [Install]
