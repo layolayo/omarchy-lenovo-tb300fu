@@ -9,4 +9,6 @@
   /usr/local/bin/tb300fu-lowspec-mode, \
   /usr/local/bin/omamobile-gnss, \
   /usr/bin/systemctl start tb300fu-gps.service, \
-  /usr/bin/systemctl stop tb300fu-gps.service
+  /usr/bin/systemctl stop tb300fu-gps.service, \
+  /usr/bin/systemctl enable --now tb300fu-gps.service, \
+  /usr/bin/systemctl disable --now tb300fu-gps.service

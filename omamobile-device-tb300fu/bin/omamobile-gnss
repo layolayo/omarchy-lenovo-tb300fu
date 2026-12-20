@@ -26,8 +26,8 @@ def is_enabled() -> bool:
 
 
 def set_enabled(enable: bool) -> None:
-    action = "start" if enable else "stop"
-    cmd = ["systemctl", action, SERVICE]
+    action = "enable" if enable else "disable"
+    cmd = ["systemctl", action, "--now", SERVICE]
     if os.geteuid() != 0:
         cmd = ["sudo", "-n"] + cmd
     subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
