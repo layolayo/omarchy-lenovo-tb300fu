@@ -470,7 +470,7 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         try:
             PERF_ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
             PERF_ENV_FILE.write_text(
-                f"GSK_RENDERER={renderer}\nNO_AT_BRIDGE=1\nGTK_A11Y=none\n"
+                f"GSK_RENDERER={renderer}\nNO_AT_BRIDGE=1\nGTK_A11Y=none\nLP_NUM_THREADS=2\nMESA_NO_ERROR=1\n"
             )
             subprocess.Popen(
                 ["systemctl", "--user", "set-environment", f"GSK_RENDERER={renderer}"],

@@ -57,8 +57,15 @@ if [ -n "$DRM_CARD" ]; then
     export QT_QUICK_BACKEND=software
     unset QSG_RHI_BACKEND
     export NO_AT_BRIDGE=1
+    export GTK_A11Y=none
     export LIBSEAT_BACKEND=seatd
     export LP_NUM_THREADS=2
+    export MESA_NO_ERROR=1
+    if [ -r /etc/environment.d/90-tb300fu-perf.conf ]; then
+      set -a
+      . /etc/environment.d/90-tb300fu-perf.conf
+      set +a
+    fi
     if [ -x /usr/bin/start-hyprland ]; then
       exec /usr/bin/start-hyprland > /tmp/hyprland-73.log 2>&1
     else
