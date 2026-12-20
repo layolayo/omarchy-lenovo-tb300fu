@@ -11,7 +11,7 @@ pacman -S --noconfirm --needed \
   socat webp-pixbuf-loader squeekboard brightnessctl \
   python-dbus python-gobject wl-clipboard qt6-imageformats \
   inotify-tools power-profiles-daemon mpv yt-dlp chromium grim wayvnc \
-  nautilus libnotify sudo gpsd \
+  nautilus libnotify sudo gpsd yaru-icon-theme \
   v4l-utils libcamera libcamera-tools pipewire-libcamera gst-plugin-libcamera snapshot
 
 echo "==> Updating yt-dlp to latest upstream release..."
