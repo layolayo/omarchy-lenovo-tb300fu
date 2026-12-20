@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Themes
-Comment=Switch Omarchy theme and wallpaper
-Exec=omarchy-menu summon style
+Comment=Switch Omarchy theme directly
+Exec=omarchy-shell shell summon omarchy.image-picker '{"source":"themes"}'
 Icon=preferences-desktop-theme
 Terminal=false
 Categories=Settings;DesktopSettings;

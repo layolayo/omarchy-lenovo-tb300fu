@@ -36,7 +36,9 @@ COVER_SLEEP_RUN = Path("/run/tb300fu-cover-sleep")
 COVER_SLEEP_STATE = Path.home() / ".local/state/omamobile/cover-sleep"
 HEADPHONE_FLAG = Path("/run/tb300fu-headphones")
 JACK_MANUAL_FLAG = Path("/run/tb300fu-jack-manual")
-BACKLIGHT_DIR = Path("/sys/class/backlight/sgm37604a")
+IDLE_TIMEOUT_FILE = Path.home() / ".local/state/omamobile/idle-timeout"
+PERF_ENV_FILE = Path.home() / ".config/environment.d/90-tb300fu-perf.conf"
+BACKLIGHT_DIR = Path("/sys/class/backlight/6-0036")
 
 
 def run_json(cmd: list[str], default: dict) -> dict:
@@ -187,9 +189,25 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         self.autobright_row.connect("notify::active", self._on_autobright_toggled)
         disp_group.add(self.autobright_row)
 
-        self.cover_sleep_row = Adw.SwitchRow(title="Cover / Pocket Screen-Off", subtitle="Turn display off when proximity sensor is covered and wake when uncovered")
+        self.cover_sleep_row = Adw.SwitchRow(title="Cover / Pocket Screen-Off", subtitle="Turn display off when covered, still, and idle for 8 s")
         self.cover_sleep_row.connect("notify::active", self._on_cover_sleep_toggled)
         disp_group.add(self.cover_sleep_row)
+
+        timeout_row = Adw.ActionRow(title="Screen Timeout", subtitle="Auto screen-off and s2idle sleep after inactivity")
+        timeout_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        self.timeout_btns = {}
+        for secs, label in ((60, "1m"), (120, "2m"), (300, "5m"), (600, "10m"), (0, "Never")):
+            b = Gtk.ToggleButton(label=label)
+            b.add_css_class("pill-opt")
+            b.connect("toggled", self._on_timeout_toggled, secs)
+            timeout_box.append(b)
+            self.timeout_btns[secs] = b
+        timeout_row.add_suffix(timeout_box)
+        disp_group.add(timeout_row)
+
+        self.cairo_row = Adw.SwitchRow(title="Fast 2D UI Rendering (Cairo)", subtitle="Use native 2D Cairo instead of software OpenGL for GTK4 apps")
+        self.cairo_row.connect("notify::active", self._on_cairo_toggled)
+        disp_group.add(self.cairo_row)
 
         self.als_row = Adw.ActionRow(title="Ambient Light &amp; Proximity (Live Sensor Readout)", subtitle="Reading...")
         disp_group.add(self.als_row)
@@ -326,6 +344,23 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
             else:
                 cs_on = False
             self.cover_sleep_row.set_active(cs_on)
+            cur_to = 300
+            try:
+                if IDLE_TIMEOUT_FILE.exists():
+                    cur_to = int(IDLE_TIMEOUT_FILE.read_text().strip())
+            except Exception:
+                pass
+            if cur_to not in self.timeout_btns:
+                cur_to = min((k for k in self.timeout_btns if k > 0), key=lambda x: abs(x - cur_to)) if cur_to > 0 else 0
+            for secs, btn in self.timeout_btns.items():
+                btn.set_active(secs == cur_to)
+            cairo_on = True
+            try:
+                if PERF_ENV_FILE.exists():
+                    cairo_on = "GSK_RENDERER=gl" not in PERF_ENV_FILE.read_text()
+            except Exception:
+                pass
+            self.cairo_row.set_active(cairo_on)
             self.autorot_row.set_active(not ROT_LOCK.exists())
             lux_str, accel_str = snap["sensors"]
             self.als_row.set_subtitle(lux_str)
@@ -417,6 +452,33 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         if self._updating:
             return
         run_priv(["/usr/local/bin/toggle-cover-sleep", "on" if row.get_active() else "off"])
+
+    def _on_timeout_toggled(self, btn, secs):
+        if self._updating or not btn.get_active():
+            return
+        try:
+            IDLE_TIMEOUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+            IDLE_TIMEOUT_FILE.write_text(f"{secs}\n")
+        except OSError:
+            pass
+        GLib.timeout_add(200, self._refresh_once)
+
+    def _on_cairo_toggled(self, row, _pspec):
+        if self._updating:
+            return
+        renderer = "cairo" if row.get_active() else "gl"
+        try:
+            PERF_ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
+            PERF_ENV_FILE.write_text(
+                f"GSK_RENDERER={renderer}\nNO_AT_BRIDGE=1\nGTK_A11Y=none\n"
+            )
+            subprocess.Popen(
+                ["systemctl", "--user", "set-environment", f"GSK_RENDERER={renderer}"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            pass
 
     def _on_autorot_toggled(self, row, _pspec):
         if self._updating:

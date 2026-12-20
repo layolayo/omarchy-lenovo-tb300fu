@@ -62,6 +62,8 @@ def get_idle_timeout() -> int:
     try:
         if TIMEOUT_FILE.exists():
             v = int(TIMEOUT_FILE.read_text().strip())
+            if v == 0:
+                return 0
             if v >= 15:
                 return v
     except Exception:
@@ -186,7 +188,8 @@ def main() -> None:
         if disp_on:
             screen_off_since = None
             idle_s = now - last_activity
-            if idle_s >= get_idle_timeout() and not is_audio_playing():
+            timeout_s = get_idle_timeout()
+            if timeout_s > 0 and idle_s >= timeout_s and not is_audio_playing():
                 log_display(f"idle-blank off idle_s={idle_s:.1f}")
                 turn_display_off()
                 screen_off_since = time.monotonic()
