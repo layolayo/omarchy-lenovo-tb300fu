@@ -118,7 +118,8 @@ install -Dm644 "$SRC_DIR/applications/rotate-screen.desktop" /usr/share/applicat
 install -Dm644 "$SRC_DIR/applications/play-video.desktop" /usr/share/applications/play-video.desktop
 install -Dm644 "$SRC_DIR/applications/camarchy.desktop" /usr/share/applications/camarchy.desktop
 install -Dm644 "$SRC_DIR/applications/tb300fu-controls.desktop" /usr/share/applications/tb300fu-controls.desktop
-cp -f /usr/share/applications/rotate-screen.desktop /usr/share/applications/play-video.desktop /usr/share/applications/camarchy.desktop /usr/share/applications/tb300fu-controls.desktop "$TARGET_HOME/.local/share/applications/"
+install -Dm644 "$SRC_DIR/applications/omarchy-themes.desktop" /usr/share/applications/omarchy-themes.desktop
+cp -f /usr/share/applications/rotate-screen.desktop /usr/share/applications/play-video.desktop /usr/share/applications/camarchy.desktop /usr/share/applications/tb300fu-controls.desktop /usr/share/applications/omarchy-themes.desktop "$TARGET_HOME/.local/share/applications/"
 id "$TARGET_USER" >/dev/null 2>&1 && chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME" || true
 
 # Silence Wi-Fi-only cellular/call watchers if installed

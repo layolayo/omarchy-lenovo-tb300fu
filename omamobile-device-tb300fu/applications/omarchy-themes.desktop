@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Themes
+Comment=Switch Omarchy theme and wallpaper
+Exec=sh -c 'omarchy-menu style'
+Icon=preferences-desktop-theme
+Terminal=false
+Categories=Settings;DesktopSettings;
