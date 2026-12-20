@@ -411,16 +411,16 @@ def poll_loop(proxy: SensorProxy, accel: AccelReader, alsps: AlsPsReader):
                     except Exception:
                         pass
 
-                # 3. Cover / Pocket Screen-Off (2-tick ~2.1s debounce; triggers on
-                #    either IR proximity OR covered ambient light sensor lux <= 2).
+                # 3. Cover / Pocket Screen-Off (3-tick ~3.2s debounce; triggers only
+                #    when physically covered: IR proximity OR ambient light lux == 0).
                 #    Only arm cover_blanked if the display was actually ON when covered,
                 #    so room light changes never wake a screen blanked by idle timeout.
                 if is_cover_sleep_enabled():
-                    covered = prox_near or (lux <= 2.0)
-                    uncovered = (not prox_near) and (lux >= 6.0)
+                    covered = prox_near or (lux < 0.5)
+                    uncovered = (not prox_near) and (lux >= 4.0)
                     if covered:
                         prox_near_streak += 1
-                        if prox_near_streak >= 2 and not cover_blanked:
+                        if prox_near_streak >= 3 and not cover_blanked:
                             try:
                                 disp_on = int((BACKLIGHT_DIR / "bl_power").read_text().strip()) == 0
                             except Exception:
@@ -428,9 +428,9 @@ def poll_loop(proxy: SensorProxy, accel: AccelReader, alsps: AlsPsReader):
                             if disp_on:
                                 set_display_power(False)
                                 cover_blanked = True
-                    elif uncovered:
+                    else:
                         prox_near_streak = 0
-                        if cover_blanked:
+                        if uncovered and cover_blanked:
                             set_display_power(True)
                             cover_blanked = False
                 else:
