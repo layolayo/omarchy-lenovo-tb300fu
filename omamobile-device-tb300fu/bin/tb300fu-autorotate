@@ -46,6 +46,17 @@ def log_display(msg: str) -> None:
     except OSError:
         pass
 
+
+def read_touch_irq_count() -> int:
+    try:
+        for line in Path("/proc/interrupts").read_text().splitlines():
+            if "edt-ft5406" in line:
+                parts = line.split()
+                return sum(int(x) for x in parts[1:5] if x.isdigit())
+    except Exception:
+        pass
+    return 0
+
 IFACE = "net.hadess.SensorProxy"
 TRANSFORM_TO_ORIENT = {0: "normal", 3: "right-up", 2: "bottom-up", 1: "left-up"}
 
@@ -320,6 +331,10 @@ def poll_loop(proxy: SensorProxy, accel: AccelReader, alsps: AlsPsReader):
     tick = 0
     prox_near_streak = 0
     cover_blanked = False
+    last_touch_irqs = read_touch_irq_count()
+    last_touch_ts = time.monotonic()
+    prev_xyz = None
+    still_streak = 0
 
     def is_cover_sleep_enabled() -> bool:
         for p in (Path("/run/tb300fu-cover-sleep"), Path("/home/matthew/.local/state/omamobile/cover-sleep")):
@@ -368,10 +383,22 @@ def poll_loop(proxy: SensorProxy, accel: AccelReader, alsps: AlsPsReader):
         time.sleep(0.35)
         tick += 1
 
+        # Track touch activity and accelerometer stillness for smart cover-sleep
+        cur_touch_irqs = read_touch_irq_count()
+        if cur_touch_irqs != last_touch_irqs:
+            last_touch_irqs = cur_touch_irqs
+            last_touch_ts = time.monotonic()
+
+        xyz = accel.read_xyz() if (disp_is_on and accel.available()) else None
+        if xyz is not None:
+            if prev_xyz is not None:
+                motion = abs(xyz[0] - prev_xyz[0]) + abs(xyz[1] - prev_xyz[1]) + abs(xyz[2] - prev_xyz[2])
+                still_streak = (still_streak + 1) if motion < 900 else 0
+            prev_xyz = xyz
+
         # 1. Accelerometer -> auto-rotation (only while display is on)
-        if disp_is_on and accel.available() and not LOCK_FILE.exists():
-            xyz = accel.read_xyz()
-            if xyz is not None:
+        if disp_is_on and xyz is not None and not LOCK_FILE.exists():
+            if True:
                 x, y, z = xyz
                 if abs(z) <= 12800:
                     ax, ay = abs(x), abs(y)
@@ -422,12 +449,17 @@ def poll_loop(proxy: SensorProxy, accel: AccelReader, alsps: AlsPsReader):
                     except Exception:
                         pass
 
-                # 3. Cover / Pocket Screen-Off (3-tick ~3.2s debounce; triggers only
-                #    when physically covered: IR proximity OR ambient light lux == 0).
-                #    Only arm cover_blanked if the display was actually ON when covered,
-                #    so room light changes never wake a screen blanked by idle timeout.
+                # 3. Smart Cover / Pocket Screen-Off (sensor fusion: ALS + touch + accel).
+                #    Because this Wi-Fi SKU lacks an IR proximity LED, dim-room shadows
+                #    can dip lux to 0 while holding/using the tablet. Require:
+                #      - lux == 0 (< 0.5) for 3 consecutive ticks (~3.2 s)
+                #      - no touch activity for >= 8 s
+                #      - tablet stationary (accel motion < 900 for >= 6 ticks ~2.1 s)
+                #    (or true IR proximity if ever present).
                 if is_cover_sleep_enabled():
-                    covered = prox_near or (lux < 0.5)
+                    touch_idle_s = time.monotonic() - last_touch_ts
+                    is_still = still_streak >= 6
+                    covered = prox_near or (lux < 0.5 and touch_idle_s >= 8.0 and is_still)
                     uncovered = (not prox_near) and (lux >= 4.0)
                     if covered:
                         prox_near_streak += 1
@@ -437,7 +469,7 @@ def poll_loop(proxy: SensorProxy, accel: AccelReader, alsps: AlsPsReader):
                             except Exception:
                                 disp_on = True
                             if disp_on:
-                                log_display(f"cover-sleep OFF lux={lux:.1f} smoothed={smoothed_lux:.1f} streak={prox_near_streak}")
+                                log_display(f"cover-sleep OFF lux={lux:.1f} touch_idle={touch_idle_s:.1f}s still={still_streak} streak={prox_near_streak}")
                                 set_display_power(False)
                                 cover_blanked = True
                     else:
