@@ -68,6 +68,7 @@ install -Dm644 "$SRC_DIR/etc/wireplumber/wireplumber.conf.d/52-tb300fu-bluez.con
 install -Dm644 "$SRC_DIR/etc/wireplumber/wireplumber.conf.d/53-tb300fu-libcamera.conf" /etc/wireplumber/wireplumber.conf.d/53-tb300fu-libcamera.conf
 install -Dm644 "$SRC_DIR/etc/systemd/user/wireplumber.service.d/tb300fu-camera.conf" /etc/systemd/user/wireplumber.service.d/tb300fu-camera.conf
 install -Dm644 "$SRC_DIR/etc/udev/rules.d/99-tb300fu.rules" /etc/udev/rules.d/99-tb300fu.rules
+install -Dm644 "$SRC_DIR/etc/environment.d/90-tb300fu-perf.conf" /etc/environment.d/90-tb300fu-perf.conf
 install -Dm644 "$SRC_DIR/etc/tmpfiles.d/tb300fu.conf" /etc/tmpfiles.d/tb300fu.conf
 install -Dm644 "$SRC_DIR/etc/libcamera/configuration.yaml" /etc/libcamera/configuration.yaml
 install -Dm644 "$SRC_DIR/libcamera-ipa/gc02m1.yaml" /usr/share/libcamera/ipa/simple/gc02m1.yaml
