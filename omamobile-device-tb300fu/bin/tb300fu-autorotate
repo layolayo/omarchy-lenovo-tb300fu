@@ -35,6 +35,16 @@ LOCK_FILE = Path("/home/matthew/.local/state/omamobile/rotation-lock")
 AUTOBRIGHT_STATE = Path("/home/matthew/.local/state/omamobile/autobrightness")
 AUTOBRIGHT_RUN = Path("/run/tb300fu-autobrightness")
 BACKLIGHT_DIR = Path("/sys/class/backlight/6-0036")
+DISPLAY_LOG = Path("/var/log/tb300fu-display.log")
+
+
+def log_display(msg: str) -> None:
+    try:
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        with DISPLAY_LOG.open("a") as f:
+            f.write(f"{ts} [autorotate] {msg}\n")
+    except OSError:
+        pass
 
 IFACE = "net.hadess.SensorProxy"
 TRANSFORM_TO_ORIENT = {0: "normal", 3: "right-up", 2: "bottom-up", 1: "left-up"}
@@ -213,6 +223,7 @@ def get_cur_transform() -> int:
 
 
 def apply_transform(t: int) -> None:
+    log_display(f"rotate -> transform={t}")
     with open("/home/matthew/.config/hypr/monitors.lua", "w") as f:
         f.write(f'hl.monitor({{ output = "DSI-1", mode = "800x1280@60", position = "0x0", scale = 1, transform = {t} }})\n')
         f.write('hl.env("GDK_SCALE", "1")\n')
@@ -426,11 +437,13 @@ def poll_loop(proxy: SensorProxy, accel: AccelReader, alsps: AlsPsReader):
                             except Exception:
                                 disp_on = True
                             if disp_on:
+                                log_display(f"cover-sleep OFF lux={lux:.1f} smoothed={smoothed_lux:.1f} streak={prox_near_streak}")
                                 set_display_power(False)
                                 cover_blanked = True
                     else:
                         prox_near_streak = 0
                         if uncovered and cover_blanked:
+                            log_display(f"cover-sleep ON lux={lux:.1f} smoothed={smoothed_lux:.1f}")
                             set_display_power(True)
                             cover_blanked = False
                 else:

@@ -22,7 +22,35 @@ import time
 from pathlib import Path
 
 BACKLIGHT_POWER = Path("/sys/class/backlight/6-0036/bl_power")
+BACKLIGHT_BRIGHT = Path("/sys/class/backlight/6-0036/brightness")
+ALS_RAW = Path("/sys/bus/iio/devices/iio:device3/in_illuminance_raw")
+DISPLAY_LOG = Path("/var/log/tb300fu-display.log")
 STAY_AWAKE = Path("/home/matthew/.local/state/omarchy/indicators/stay-awake")
+
+
+def log_display(msg: str) -> None:
+    try:
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        with DISPLAY_LOG.open("a") as f:
+            f.write(f"{ts} [idled] {msg}\n")
+    except OSError:
+        pass
+
+
+def read_display_state() -> tuple[int, int, str]:
+    try:
+        bp = int(BACKLIGHT_POWER.read_text().strip())
+    except Exception:
+        bp = -1
+    try:
+        br = int(BACKLIGHT_BRIGHT.read_text().strip())
+    except Exception:
+        br = -1
+    try:
+        lx = ALS_RAW.read_text().strip()
+    except Exception:
+        lx = "?"
+    return bp, br, lx
 TIMEOUT_FILE = Path("/home/matthew/.local/state/omamobile/idle-timeout")
 SLEEP_AFTER_OFF_S = 30
 SUSPEND_COOLDOWN_S = 30
@@ -124,12 +152,19 @@ def main() -> None:
     last_activity = time.monotonic()
     screen_off_since = None
     last_suspend_attempt = 0.0
+    prev_bp, prev_br, _ = read_display_state()
+    log_display(f"started bl_power={prev_bp} brightness={prev_br}")
 
     while True:
         if not fds:
             fds = open_input_fds()
         rlist, _, _ = select.select(fds, [], [], 2.0) if fds else ([], [], [])
         now = time.monotonic()
+
+        bp, br, lx = read_display_state()
+        if bp != prev_bp or (br == 0) != (prev_br == 0):
+            log_display(f"state-change bl_power={prev_bp}->{bp} brightness={prev_br}->{br} lux={lx} idle_s={now - last_activity:.1f}")
+            prev_bp, prev_br = bp, br
 
         if rlist:
             for fd in rlist:
@@ -152,6 +187,7 @@ def main() -> None:
             screen_off_since = None
             idle_s = now - last_activity
             if idle_s >= get_idle_timeout() and not is_audio_playing():
+                log_display(f"idle-blank off idle_s={idle_s:.1f}")
                 turn_display_off()
                 screen_off_since = time.monotonic()
         else:
@@ -165,6 +201,7 @@ def main() -> None:
                 and not has_active_ssh()
             ):
                 last_suspend_attempt = now
+                log_display(f"suspend s2idle off_s={off_s:.1f}")
                 subprocess.run(
                     ["systemctl", "suspend"],
                     stdout=subprocess.DEVNULL,
@@ -172,6 +209,7 @@ def main() -> None:
                 )
                 # After resume, reset timers so user has a full grace period
                 resumed = time.monotonic()
+                log_display(f"resumed slept_s={resumed - now:.1f} disp_on={is_display_on()}")
                 last_activity = resumed
                 screen_off_since = None if is_display_on() else resumed
 
