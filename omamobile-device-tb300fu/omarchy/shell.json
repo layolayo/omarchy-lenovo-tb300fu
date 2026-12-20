@@ -35,6 +35,9 @@
     },
     {
       "id": "omamobile.back"
+    },
+    {
+      "id": "omamobile.update"
     }
   ],
   "disabledPlugins": [
