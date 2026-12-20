@@ -99,6 +99,33 @@ if "wiredHeadphones" not in text:
         text = text.replace(old_press, new_press, 1)
         changed = True
 
+if "omarchyLogoGlyph" not in text:
+    old_clock_anchor = """        Text {
+          id: clockText
+          anchors.left: parent.left"""
+    new_clock_anchor = """        StatusGlyph {
+          id: omarchyLogoGlyph
+          anchors.left: parent.left
+          anchors.verticalCenter: parent.verticalCenter
+          text: "󰣇"
+        }
+
+        MouseArea {
+          x: omarchyLogoGlyph.x - Style.space(12)
+          width: omarchyLogoGlyph.width + Style.space(24)
+          height: parent.height
+          z: 2
+          onClicked: Quickshell.execDetached(["omarchy-menu", "toggle"])
+        }
+
+        Text {
+          id: clockText
+          anchors.left: omarchyLogoGlyph.right
+          anchors.leftMargin: Style.spacing.xl"""
+    if old_clock_anchor in text:
+        text = text.replace(old_clock_anchor, new_clock_anchor, 1)
+        changed = True
+
 if changed:
     p.write_text(text)
-    print("Applied TB300FU Bar.qml headphones indicator patch")
+    print("Applied TB300FU Bar.qml headphones indicator & Omarchy menu button patch")
