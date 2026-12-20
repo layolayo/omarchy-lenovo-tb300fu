@@ -85,6 +85,7 @@ def apply_mode(enable: bool) -> None:
     LOWSPEC_FLAG.parent.mkdir(parents=True, exist_ok=True)
     LOWSPEC_FLAG.write_text("on\n" if enable else "off\n")
 
+    lp_perf = "no_linear,no_mipmap,no_mip_linear,no_quad_lod" if enable else ""
     PERF_ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
     PERF_ENV_FILE.write_text(
         f"GSK_RENDERER={renderer}\n"
@@ -92,6 +93,7 @@ def apply_mode(enable: bool) -> None:
         f"GTK_A11Y=none\n"
         f"LP_NUM_THREADS=2\n"
         f"MESA_NO_ERROR=1\n"
+        f"LP_PERF={lp_perf}\n"
     )
 
     for gtk_dir in ("gtk-3.0", "gtk-4.0"):
