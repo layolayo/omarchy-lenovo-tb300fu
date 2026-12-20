@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Toggle Low-Spec Graphics Mode on the Lenovo Tab M8 4th Gen (TB300FU).
+
+Strips back animations, rounded corners, blur, shadows, and GPU shader layers
+so software-rendered graphics (llvmpipe / QT_QUICK_BACKEND=software / Cairo)
+stay responsive on the 4x Cortex-A53 CPU.
+"""
+
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+PERF_ENV_FILE = pathlib.Path("/etc/environment.d/90-tb300fu-perf.conf")
+LOWSPEC_FLAG = pathlib.Path("/var/lib/tb300fu/lowspec-mode")
+USER_HOME = pathlib.Path("/home/matthew") if os.geteuid() == 0 else pathlib.Path.home()
+
+
+def _update_ini(path: pathlib.Path, key: str, value: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = path.read_text().splitlines() if path.exists() else ["[Settings]"]
+    if not any(l.strip() == "[Settings]" for l in lines):
+        lines.insert(0, "[Settings]")
+    found = False
+    out = []
+    for line in lines:
+        if line.strip().startswith(f"{key}="):
+            out.append(f"{key}={value}")
+            found = True
+        else:
+            out.append(line)
+    if not found:
+        out.append(f"{key}={value}")
+    path.write_text("\n".join(out) + "\n")
+
+
+def _user_env() -> dict:
+    env = os.environ.copy()
+    uid = 1001
+    try:
+        import pwd
+        uid = pwd.getpwnam("matthew").pw_uid
+    except KeyError:
+        pass
+    runtime = f"/run/user/{uid}"
+    env.setdefault("XDG_RUNTIME_DIR", runtime)
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={runtime}/bus")
+    hypr_dir = pathlib.Path(runtime) / "hypr"
+    if hypr_dir.is_dir() and "HYPRLAND_INSTANCE_SIGNATURE" not in env:
+        sigs = sorted(hypr_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
+        if sigs:
+            env["HYPRLAND_INSTANCE_SIGNATURE"] = sigs[0].name
+    return env
+
+
+def _run_as_user(cmd: list[str]) -> None:
+    env = _user_env()
+    if os.geteuid() == 0:
+        env_prefix = [
+            "runuser", "-u", "matthew", "--", "env",
+            f"XDG_RUNTIME_DIR={env['XDG_RUNTIME_DIR']}",
+            f"DBUS_SESSION_BUS_ADDRESS={env['DBUS_SESSION_BUS_ADDRESS']}",
+        ]
+        if "HYPRLAND_INSTANCE_SIGNATURE" in env:
+            env_prefix.append(f"HYPRLAND_INSTANCE_SIGNATURE={env['HYPRLAND_INSTANCE_SIGNATURE']}")
+        subprocess.run(env_prefix + cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    else:
+        subprocess.run(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+def is_enabled() -> bool:
+    if LOWSPEC_FLAG.exists():
+        return LOWSPEC_FLAG.read_text().strip() != "off"
+    if PERF_ENV_FILE.exists():
+        return "GSK_RENDERER=gl" not in PERF_ENV_FILE.read_text()
+    return True
+
+
+def apply_mode(enable: bool) -> None:
+    renderer = "cairo" if enable else "gl"
+    anim_ini = "0" if enable else "1"
+    anim_gs = "false" if enable else "true"
+
+    LOWSPEC_FLAG.parent.mkdir(parents=True, exist_ok=True)
+    LOWSPEC_FLAG.write_text("on\n" if enable else "off\n")
+
+    PERF_ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
+    PERF_ENV_FILE.write_text(
+        f"GSK_RENDERER={renderer}\n"
+        f"NO_AT_BRIDGE=1\n"
+        f"GTK_A11Y=none\n"
+        f"LP_NUM_THREADS=2\n"
+        f"MESA_NO_ERROR=1\n"
+    )
+
+    for gtk_dir in ("gtk-3.0", "gtk-4.0"):
+        ini = USER_HOME / ".config" / gtk_dir / "settings.ini"
+        _update_ini(ini, "gtk-enable-animations", anim_ini)
+        if os.geteuid() == 0:
+            try:
+                import pwd
+                pw = pwd.getpwnam("matthew")
+                os.chown(ini, pw.pw_uid, pw.pw_gid)
+            except (KeyError, OSError):
+                pass
+
+    _run_as_user(["systemctl", "--user", "set-environment", f"GSK_RENDERER={renderer}"])
+    _run_as_user(["gsettings", "set", "org.gnome.desktop.interface", "enable-animations", anim_gs])
+
+    if enable:
+        _run_as_user(["hyprctl", "--batch",
+                      "keyword animations:enabled false; "
+                      "keyword decoration:blur:enabled false; "
+                      "keyword decoration:shadow:enabled false; "
+                      "keyword decoration:rounding 0"])
+    else:
+        _run_as_user(["hyprctl", "--batch",
+                      "keyword animations:enabled true; "
+                      "keyword decoration:rounding 8"])
+
+
+def main() -> int:
+    arg = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if arg in ("on", "enable", "1", "true"):
+        apply_mode(True)
+    elif arg in ("off", "disable", "0", "false"):
+        apply_mode(False)
+    elif arg != "status":
+        print(f"Usage: {sys.argv[0]} [on|off|status]", file=sys.stderr)
+        return 2
+    print(json.dumps({"enabled": is_enabled()}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

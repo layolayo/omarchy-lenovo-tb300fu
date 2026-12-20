@@ -205,7 +205,7 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
         timeout_row.add_suffix(timeout_box)
         disp_group.add(timeout_row)
 
-        self.cairo_row = Adw.SwitchRow(title="Fast 2D UI Rendering (Cairo)", subtitle="Use native 2D Cairo instead of software OpenGL for GTK4 apps")
+        self.cairo_row = Adw.SwitchRow(title="Low-Spec Graphics Mode", subtitle="Disable animations, rounded corners, blur &amp; shadows; use 2D Cairo")
         self.cairo_row.connect("notify::active", self._on_cairo_toggled)
         disp_group.add(self.cairo_row)
 
@@ -466,19 +466,7 @@ class HardwareControlsWindow(Adw.ApplicationWindow):
     def _on_cairo_toggled(self, row, _pspec):
         if self._updating:
             return
-        renderer = "cairo" if row.get_active() else "gl"
-        try:
-            PERF_ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
-            PERF_ENV_FILE.write_text(
-                f"GSK_RENDERER={renderer}\nNO_AT_BRIDGE=1\nGTK_A11Y=none\nLP_NUM_THREADS=2\nMESA_NO_ERROR=1\n"
-            )
-            subprocess.Popen(
-                ["systemctl", "--user", "set-environment", f"GSK_RENDERER={renderer}"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except OSError:
-            pass
+        run_priv(["/usr/local/bin/tb300fu-lowspec-mode", "on" if row.get_active() else "off"])
 
     def _on_autorot_toggled(self, row, _pspec):
         if self._updating:
